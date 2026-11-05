@@ -51,15 +51,16 @@ def _env_float(name: str, default: float) -> float:
 @dataclass(slots=True)
 class Settings:
     app_name: str = "Wind Validation"
-    default_hours_back: int = 24
+    default_hours_back: int = 6
     default_radius_km: float = 50.0
     max_radius_km: float = 150.0
     min_samples: int = 30
     time_tolerance_minutes: int = 30
     cache_ttl_seconds: int = 3600
     # Forecast evidence is independent of the user-selected analysis period.
-    forecast_weight_hours: int = 48
-    live_bias_hours: int = 3
+    forecast_weight_hours: int = 6
+    live_bias_hours: int = 6
+    forecast_evidence_cache_seconds: int = 300
     live_bias_max_age_hours: float = 2.0
     refresh_interval_seconds: int = _env_int("REFRESH_INTERVAL_SECONDS", 10800)
     openmeteo_min_interval_seconds: int = max(1, _env_int("OPENMETEO_MIN_INTERVAL_SECONDS", 5))

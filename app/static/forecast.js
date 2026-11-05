@@ -1044,7 +1044,7 @@ function renderPreparedForecast(data, validation = null, comparison = null) {
   _selectedModels = new Set((data.models || []).map(m => m.model_id));
   const cal = data.calibration || {};
   document.getElementById('fcStatus').textContent = cal.status === 'insufficient_history'
-    ? 'Limited local history · raw forecast where correction is unavailable.' : `Correction: ${fcBiasSource(cal)} · model weights: ${cal.model_weight_window_hours || 48}h`;
+    ? 'Limited local history · raw forecast where correction is unavailable.' : `Correction: ${fcBiasSource(cal)} · model weights: ${cal.model_weight_window_hours || 6}h`;
   document.getElementById('fcExtrasStatus').textContent = '';
   document.getElementById('fcGradientPanel').style.display = 'none';
   document.getElementById('fcIconEpsRow').style.display = 'none';
@@ -1085,7 +1085,7 @@ function renderNowStations(validation) {
   appendObservationCredits(container, [...latest.values()]);
 }
 function fcBiasSource(cal) {
-  const sources = {recent_3h:'last 3h',fallback_6h:'6h fallback',fallback_24h:'24h fallback',fallback_48h:'48h fallback',historical:'historical fallback',raw:'no recent correction',mixed:'different windows per model'};
+  const sources = {recent_6h:'rolling 6h',recent_3h:'last 3h',fallback_6h:'6h fallback',fallback_24h:'24h fallback',fallback_48h:'48h fallback',historical:'historical fallback',raw:'no recent correction',mixed:'different windows per model'};
   return sources[cal.bias_source] || (cal.bias_window_hours ? `last ${cal.bias_window_hours}h` : 'awaiting evidence');
 }
 function renderBiasSummary() {

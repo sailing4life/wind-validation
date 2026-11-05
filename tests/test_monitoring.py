@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+from app.config import Settings
 from app.domain import ForecastValue, ModelDefinition, Station
 from app.monitoring import LocationMonitoringService, compare_forecasts, monitoring_active
 
@@ -63,11 +64,12 @@ def test_monitoring_archives_pin_and_discovered_stations_before_validation_and_k
                               run_time_source="fetched_snapshot", fetched_at_utc=start) for lat, lon in coords]
     adapter = SimpleNamespace(fetch_forecast_with_extras=Mock(side_effect=fetch))
     def validate(*args, **kwargs):
+        assert args[2] == 6
         store.events.append("validate")
         assert kwargs["force_refresh"] is True
         assert kwargs["fetch_historical_forecasts"] is False
         return {"query_id": "q", "winner_model_id": "test", "models": []}
-    validation = SimpleNamespace(validate_point=validate, forecast_point=Mock(return_value=envelope()["forecast"]))
+    validation = SimpleNamespace(settings=Settings(), validate_point=validate, forecast_point=Mock(return_value=envelope()["forecast"]))
     service = LocationMonitoringService(repo, SimpleNamespace(openmeteo=adapter),
         SimpleNamespace(list_stations=lambda *_: [station]), validation, store)
     assert service.snapshot(1)["status"] == "pending"

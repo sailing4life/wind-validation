@@ -104,8 +104,8 @@ def test_real_validation_uses_earlier_collected_forecasts_in_next_monitoring_cyc
     assert len(store.observations) == 12
     assert calls == [datetime(2026, 8, 1, 10, 10, tzinfo=UTC), datetime(2026, 8, 1, 13, 10, tzinfo=UTC)]
     forecast = ForecastResponse.model_validate(next_snapshot["forecast"])
-    assert forecast.calibration["bias_source"] == "recent_3h"
-    assert forecast.calibration["bias_window_hours"] == 3
+    assert forecast.calibration["bias_source"] == "recent_6h"
+    assert forecast.calibration["bias_window_hours"] == 6
     station_hours = forecast.station_series[0]["points"]
     matched = [p for p in station_hours if p["obs_ws_ms"] is not None and p["test"] is not None]
     assert len(matched) == 3

@@ -30,19 +30,19 @@ def forecast():
     return ForecastValue("model", NOW, NOW + timedelta(hours=1), 52, 5, 0, -5)
 
 
-def test_live_bias_uses_three_hours_even_when_old_errors_have_opposite_sign():
-    recent = [sample(age, 1, station) for age in (0.25, 1.25, 2.25) for station in ("a", "b", "c")]
-    older = [sample(age, -3) for age in range(4, 49)]
+def test_live_bias_uses_six_hours_even_when_older_errors_have_opposite_sign():
+    recent = [sample(age, 1, station) for age in (0.25, 2.25, 5.25) for station in ("a", "b", "c")]
+    older = [sample(age, -3) for age in range(6, 49)]
     cal = service()._calibrate_member_hour(forecast(), recent + older, {}, NOW, 0)
-    assert cal["bias_window_hours"] == 3
-    assert cal["bias_source"] == "recent_3h"
+    assert cal["bias_window_hours"] == 6
+    assert cal["bias_source"] == "recent_6h"
     assert cal["bias_v"] == pytest.approx(-1)
     assert cal["ws_ms"] > 5
 
 
-def test_sparse_recent_data_expands_to_six_hours():
+def test_six_hours_is_the_primary_window():
     cal = service()._calibrate_member_hour(forecast(), [sample(age) for age in (0.5, 1.3, 2.1, 3, 4, 5)], {}, NOW, 0)
-    assert cal["bias_source"] == "fallback_6h"
+    assert cal["bias_source"] == "recent_6h"
     assert cal["bias_window_hours"] == 6
 
 
@@ -53,12 +53,30 @@ def test_stale_observations_cannot_drive_a_live_correction():
     assert cal["latest_observation_utc"] == NOW - timedelta(hours=3)
 
 
-def test_historical_fallback_is_explicit_and_retains_historical_uncertainty():
+def test_history_cannot_substitute_for_missing_recent_bias():
     history = _bucket_by_solar_hour([sample(24 * day) for day in range(1, 25)])
     cal = service()._calibrate_member_hour(forecast(), [], history, NOW, 0)
-    assert cal["bias_source"] == "historical"
+    assert cal["bias_source"] == "raw"
+    assert cal["status"] == "insufficient_history"
     assert cal["bias_window_hours"] is None
-    assert cal["uncertainty_source"] == "historical_hour_regime"
+
+
+def test_sparse_six_hour_window_never_expands_into_previous_day():
+    rows = [sample(.5), sample(1.5)] + [sample(age, -4) for age in range(6, 49)]
+    cal = service()._calibrate_member_hour(forecast(), rows, {}, NOW, 0)
+    assert cal["bias_source"] == "raw"
+    assert cal["status"] == "insufficient_history"
+
+
+def test_historical_uncertainty_does_not_change_recent_bias_centre():
+    recent = [sample(age, 1, station) for age in (.25, 2.25, 5.25) for station in ("a", "b", "c")]
+    history = _bucket_by_solar_hour([sample(24 * day, -4) for day in range(1, 25)])
+    raw_history = service()._calibrate_member_hour(forecast(), recent, {}, NOW, 0)
+    with_history = service()._calibrate_member_hour(forecast(), recent, history, NOW, 0)
+    assert with_history["bias_source"] == "recent_6h"
+    assert with_history["ws_ms"] == raw_history["ws_ms"]
+    assert with_history["wd_deg"] == raw_history["wd_deg"]
+    assert with_history["uncertainty_source"] == "historical_hour_regime"
 
 
 def test_live_bias_rejects_one_time_with_many_stations_and_future_samples():
@@ -91,7 +109,7 @@ def test_forecast_preparation_ignores_analysis_window_and_reuses_fixed_evidence(
     now = actual.replace(minute=0, second=0, microsecond=0)
     analysis = {"lat": 52, "lon": 5, "radius_km": 50, "hours_back": 24,
                 "window_end_utc": now, "computed_at_utc": actual, "weights": {"wrong": 1}}
-    fixed = {**analysis, "hours_back": 48, "weights": {"correct": 1}}
+    fixed = {**analysis, "hours_back": 6, "weights": {"correct": 1}}
     svc._validation_context.set("analysis", analysis)
     calls = []
 
@@ -104,7 +122,7 @@ def test_forecast_preparation_ignores_analysis_window_and_reuses_fixed_evidence(
     svc.validate_point = validate
     assert svc._prepare_forecast_context(52, 5, 50, now, "analysis")["weights"] == {"correct": 1}
     assert svc._prepare_forecast_context(52, 5, 50, now, None)["weights"] == {"correct": 1}
-    assert calls == [(52, 5, 48, 50)]
+    assert calls == [(52, 5, 6, 50)]
 
 
 def test_causal_pairing_rejects_legacy_and_later_fetched_snapshots():
@@ -145,9 +163,9 @@ def test_forecast_without_validation_request_prepares_weights_and_ignores_legacy
     svc.validate_point = validate
     result = svc.forecast_point(52, 5, "analysis_winner", 99, None, 24)
     repeated = svc.forecast_point(52, 5, "different_winner", -99, None, 24)
-    assert calls == [48]
+    assert calls == [6]
     assert result["winner_model_id"] == "model"
-    assert result["calibration"]["bias_source"] == "recent_3h"
+    assert result["calibration"]["bias_source"] == "recent_6h"
     assert result["bias_ws_ms"] == pytest.approx(-1)
     assert repeated["bias_ws_ms"] == result["bias_ws_ms"]
-    assert result["models"][0]["hours"][0]["calibration_bias_window_hours"] == 3
+    assert result["models"][0]["hours"][0]["calibration_bias_window_hours"] == 6

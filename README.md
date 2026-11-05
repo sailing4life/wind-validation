@@ -184,14 +184,22 @@ its prepared result. The API additions are:
 
 ## Bias windows and forecast provenance
 
-Live wind correction first uses the last **3 hours**. Insufficient evidence
-falls back to 6, 24 or 48 hours, historical calibration, or raw forecasts. Live
-correction requires multiple observation times and a latest paired observation
-no more than two hours old. The response reports the window/source actually used.
-Model weights are independently computed over **48 hours**, regardless of the
-Analysis history selector. Historical local-hour/regime/lead-matched errors still
-support uncertainty. Bias drift compares two adjacent three-hour windows on the
-same stations; it is a diagnostic and does not automatically alter correction.
+Live wind correction and model scoring/weights use the rolling **6 hours** ending
+at the computation time, including subhour observations. The default Analysis
+history is also 6 hours; a manually selected longer analysis does not change the
+forecast's evidence window. Responses report the actual evidence start/end.
+Forecast evidence is reused for at most five minutes during on-demand requests;
+the background collection schedule and forecast HTTP cache remain unchanged.
+
+There is no fallback to 24/48 hours or historical bias. With insufficient recent
+pairs, correction stays raw; with insufficient scoring evidence, model weights
+fall back to equal weights. The existing sample thresholds remain in force.
+Live correction still requires multiple observation times and a latest paired
+observation no more than two hours old. It fades with forecast lead rather than
+assuming that the current bias persists tomorrow. Historical local-hour/regime/
+lead-matched errors may size the uncertainty band around a recent correction,
+but cannot move its centre. Bias drift compares the two adjacent three-hour
+halves on the same stations and does not automatically alter correction.
 
 Forecast initialization time and first fetch time are recorded separately.
 Open-Meteo responses without explicit run metadata are labelled fetched snapshots

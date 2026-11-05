@@ -388,7 +388,7 @@ class ValidationService:
 
     def _build_time_axis(self, start: datetime, end: datetime) -> list[datetime]:
         axis: list[datetime] = []
-        t = start
+        t = start.replace(minute=0, second=0, microsecond=0)
         while t <= end:
             axis.append(t)
             t += timedelta(hours=1)
@@ -422,10 +422,12 @@ class ValidationService:
 
     def validate_point(self, lat: float, lon: float, hours_back: int, radius_km: float, *,
                        force_refresh: bool = False, fetch_historical_forecasts: bool = True) -> dict:
-        now_hour = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
-        window_end = now_hour
-        window_start = now_hour - timedelta(hours=hours_back)
-        cache_key = self._cache_key(lat, lon, radius_km, window_end, hours_back)
+        now = datetime.now(timezone.utc)
+        now_hour = now.replace(minute=0, second=0, microsecond=0)
+        rolling = hours_back == self.settings.forecast_weight_hours
+        window_end = now if rolling else now_hour
+        window_start = window_end - timedelta(hours=hours_back)
+        cache_key = self._cache_key(lat, lon, radius_km, now_hour, hours_back)
         if not fetch_historical_forecasts:
             # A cheap forecast preparation must not satisfy an explicit request
             # to download historical model curves in the Analysis workspace.
@@ -434,7 +436,7 @@ class ValidationService:
         cached = self.cache.get(cache_key)
         if cached is not None and not force_refresh and (
             hours_back != self.settings.forecast_weight_hours or
-            (datetime.now(timezone.utc) - cached["computed_at_utc"]).total_seconds() < min(self.settings.refresh_interval_seconds, self.settings.cache_ttl_seconds)
+            (datetime.now(timezone.utc) - cached["computed_at_utc"]).total_seconds() < min(self.settings.refresh_interval_seconds, self.settings.cache_ttl_seconds, self.settings.forecast_evidence_cache_seconds)
         ):
             return cached
 
@@ -447,8 +449,11 @@ class ValidationService:
         # Fixed forecast evidence includes subhour observations received during
         # this refresh. Chart axes remain hourly, but live bias must not wait
         # for the next clock hour before seeing a new ten-minute measurement.
-        observation_end = datetime.now(timezone.utc) if hours_back == self.settings.forecast_weight_hours else window_end
+        observation_end = window_end
         observations, provenance = self.broker.get_observations(country, station_ids, window_start, observation_end)
+        # Some providers return broader cached batches. Enforce the exact rolling
+        # boundary here so neither scoring nor calibration can include older data.
+        observations = [obs for obs in observations if window_start < obs.time_utc <= observation_end]
         if self.store:
             self.store.save_observations(observations)
 
@@ -460,6 +465,7 @@ class ValidationService:
             missing_threshold=1.0,
         )
 
+        forecast_start = window_start.replace(minute=0, second=0, microsecond=0)
         forecast_end = (observation_end + timedelta(minutes=30)).replace(minute=0, second=0, microsecond=0)
 
         # Fast forecast index: (model_id, valid_time) → list[ForecastValue]
@@ -478,10 +484,10 @@ class ValidationService:
             if model.model_id in _PUSH_ONLY_IDS:
                 return []  # served entirely from the pushed archive below
             if model.model_id == _OPENWRF_ID:
-                return self.openwrf.fetch_model_at_coords(model, all_coords, window_start, forecast_end)
+                return self.openwrf.fetch_model_at_coords(model, all_coords, forecast_start, forecast_end)
             if model.model_id == _ALADIN_CZ_ID:
-                return _fetch_aladin_cz_at_coords(all_coords, window_start, forecast_end)
-            return self.forecast_adapter.fetch_model_at_coords(model, all_coords, window_start, forecast_end)
+                return _fetch_aladin_cz_at_coords(all_coords, forecast_start, forecast_end)
+            return self.forecast_adapter.fetch_model_at_coords(model, all_coords, forecast_start, forecast_end)
 
         # Hard budget on the whole fetch phase: one slow source (e.g. a GRIB
         # server trickling bytes) must not stall the request past the proxy
@@ -512,7 +518,7 @@ class ValidationService:
         # once observations arrive, unlike a newly fetched historical series.
         if self.store:
             archive_ids = [m.model_id for m in candidates]
-            for fv in self.store.load_forecasts(archive_ids, window_start, forecast_end, lat, lon, radius_km=max(radius_km, 75.0)):
+            for fv in self.store.load_forecasts(archive_ids, forecast_start, forecast_end, lat, lon, radius_km=max(radius_km, 75.0)):
                 fc_index[(fv.model_id, fv.valid_time_utc)].append(fv)
 
         # Track latest run time per model (for display)
@@ -627,7 +633,8 @@ class ValidationService:
             blend_weights[r.model_id] = 1.0 / max(r.vector_rmse_uv, 0.3) ** 2
         total_w = sum(blend_weights.values())
         blend_weights = {k: v / total_w for k, v in blend_weights.items()} if total_w else {}
-        rows.sort(key=lambda r: (0 if r.status == "ok" else 1, r.vector_rmse_uv or 9999))
+        rows.sort(key=lambda r: (0 if r.status == "ok" else 1,
+                                 r.vector_rmse_uv if r.vector_rmse_uv is not None else 9999))
 
         latest_obs = self._latest_obs_by_station(observations)
         observation_points = []
@@ -652,7 +659,7 @@ class ValidationService:
         candidate_ids = {m.model_id for m in candidates}
         for station in stations:
             for model_id in candidate_ids:
-                fc = nearest_fc(model_id, station.lat, station.lon, window_end)
+                fc = nearest_fc(model_id, station.lat, station.lon, now_hour)
                 if fc is None:
                     continue
                 ws, wd = uv_to_speed_dir(fc.u10, fc.v10)
@@ -773,7 +780,7 @@ class ValidationService:
             ],
             "observation_points": observation_points,
             "grib_points": grib_points,
-            "query_point_forecast": self._build_query_point_forecast(winner, lat, lon, window_end, nearest_fc),
+            "query_point_forecast": self._build_query_point_forecast(winner, lat, lon, now_hour, nearest_fc),
             "time_series": time_series,
             "station_series": station_series,
             "source_provenance": provenance,
@@ -782,7 +789,8 @@ class ValidationService:
         context = {
             "samples": dict(calibration_samples), "weights": blend_weights,
             "lat": lat, "lon": lon, "radius_km": radius_km, "hours_back": hours_back,
-            "window_end_utc": window_end, "winner_model_id": winner,
+            "window_end_utc": now_hour, "winner_model_id": winner,
+            "evidence_start_utc": window_start, "evidence_end_utc": window_end,
             "computed_at_utc": result["computed_at_utc"],
             "observation_points": observation_points,
             "stations_used": result["stations_used"],
@@ -790,7 +798,7 @@ class ValidationService:
         }
         self._validation_context.set(query_id, context)
         if hours_back == self.settings.forecast_weight_hours:
-            self._forecast_context.set(self._forecast_context_key(lat, lon, radius_km, window_end), context)
+            self._forecast_context.set(self._forecast_context_key(lat, lon, radius_km, now_hour), context)
         logger.info("validation_complete", extra={"query_id": query_id, "winner": winner, "stations": len(stations)})
         self.cache.set(cache_key, result)
         return result
@@ -803,10 +811,11 @@ class ValidationService:
         """Reuse fixed-window evidence; an analysis query never changes the forecast."""
         key = self._forecast_context_key(lat, lon, radius_km, now)
         context = self._forecast_context.get(key)
-        if context is not None and (datetime.now(timezone.utc) - context["computed_at_utc"]).total_seconds() < min(self.settings.refresh_interval_seconds, self.settings.cache_ttl_seconds):
+        evidence_ttl = min(self.settings.refresh_interval_seconds, self.settings.cache_ttl_seconds, self.settings.forecast_evidence_cache_seconds)
+        if context is not None and (datetime.now(timezone.utc) - context["computed_at_utc"]).total_seconds() < evidence_ttl:
             return context
         context = self._validation_context.get(query_id) if query_id else None
-        if not context or (datetime.now(timezone.utc) - context["computed_at_utc"]).total_seconds() >= min(self.settings.refresh_interval_seconds, self.settings.cache_ttl_seconds) or any(context.get(k) != v for k, v in {
+        if not context or (datetime.now(timezone.utc) - context["computed_at_utc"]).total_seconds() >= evidence_ttl or any(context.get(k) != v for k, v in {
             "lat": lat, "lon": lon, "radius_km": radius_km,
             "hours_back": self.settings.forecast_weight_hours, "window_end_utc": now,
         }.items()):
@@ -943,6 +952,8 @@ class ValidationService:
             member_hours, weights, eps_by_time, now, self.settings.eps_spread_factor,
         )
         per_model = {}
+        # Compare the two halves of the scoring window, never the previous day.
+        drift_window_hours = max(1, self.settings.live_bias_hours // 2)
         for mid, hours in member_hours.items():
             if not hours:
                 continue
@@ -950,13 +961,13 @@ class ValidationService:
             per_model[mid] = {
                 **{key: cal.get(key) for key in ("bias_window_hours", "bias_source", "latest_observation_utc")},
                 "n_effective": cal.get("n_effective", 0.0),
-                "drift": bias_drift(samples_by_model.get(mid, []), calibration_now, self.settings.live_bias_hours),
+                "drift": bias_drift(samples_by_model.get(mid, []), calibration_now, drift_window_hours),
             }
         sources = {m["bias_source"] for m in per_model.values()}
         windows = {m["bias_window_hours"] for m in per_model.values()}
         latest = max((m["latest_observation_utc"] for m in per_model.values() if m["latest_observation_utc"]), default=None)
         usable_drifts = [(weights[mid], m["drift"]) for mid, m in per_model.items() if m["drift"]["status"] != "insufficient_data"]
-        drift = {"status": "insufficient_data", "window_hours": self.settings.live_bias_hours,
+        drift = {"status": "insufficient_data", "window_hours": drift_window_hours,
                  "delta_speed_ms": None, "delta_direction_deg": None, "station_count": 0}
         if usable_drifts:
             total = sum(w for w, _ in usable_drifts)
@@ -976,6 +987,8 @@ class ValidationService:
             "bias_source": next(iter(sources)) if len(sources) == 1 else "mixed" if sources else "raw",
             "latest_observation_utc": latest,
             "model_weight_window_hours": self.settings.forecast_weight_hours,
+            "evidence_start_utc": context.get("evidence_start_utc"),
+            "evidence_end_utc": context.get("evidence_end_utc"),
             "drift": drift, "per_model": per_model,
         })
         # Keep the legacy scalar response consistent with the actual first
@@ -1027,15 +1040,13 @@ class ValidationService:
         # A stale latest observation cannot support an adjustment described as
         # live, even if older windows contain plenty of pairs.
         if latest is not None and (now - latest).total_seconds() <= self.settings.live_bias_max_age_hours * 3600:
-            for window in dict.fromkeys((self.settings.live_bias_hours, 6, 24, 48)):
-                selected = [s for s in valid_samples if now - timedelta(hours=window) < s.time_utc]
-                if len({s.time_utc for s in selected}) < 2:
-                    continue
+            window = self.settings.live_bias_hours
+            selected = [s for s in valid_samples if now - timedelta(hours=window) < s.time_utc]
+            if len({s.time_utc for s in selected}) >= 2:
                 candidate = calibrate(selected, fv.u10, fv.v10, now, lead_h)
                 if candidate["status"] != "insufficient_history":
                     recent_cal, bias_window = candidate, window
-                    bias_source = f"recent_{window}h" if window == self.settings.live_bias_hours else f"fallback_{window}h"
-                    break
+                    bias_source = f"recent_{window}h"
         hourly_cal = calibrate(
             historical_samples, fv.u10, fv.v10, now, lead_h,
             # A 14-day half-life retains recent sea-breeze behaviour
@@ -1047,11 +1058,8 @@ class ValidationService:
         ) if historical_samples else None
         cal = (
             recent_cal if recent_cal and recent_cal["status"] != "insufficient_history"
-            else hourly_cal if hourly_cal and hourly_cal["status"] != "insufficient_history"
             else {"status": "insufficient_history", "n_effective": 0.0}
         )
-        if recent_cal is None and cal["status"] != "insufficient_history":
-            bias_source = "historical"
         cal = {**cal, "bias_window_hours": bias_window, "bias_source": bias_source,
                "latest_observation_utc": latest}
         if hourly_cal and hourly_cal["status"] != "insufficient_history" and cal["status"] != "insufficient_history":
