@@ -785,7 +785,7 @@ async def rio_surface_image(filename: str) -> Response:
     image = await rio_pressure_image(filename)
     if image is None:
         raise HTTPException(status_code=404, detail="Rio surface analysis image unavailable")
-    return Response(image, media_type="image/png", headers={"Cache-Control": "public, max-age=1800"})
+    return Response(image, media_type="image/png", headers={"Cache-Control": "public, max-age=300"})
 
 
 @app.get("/api/pressure-charts")

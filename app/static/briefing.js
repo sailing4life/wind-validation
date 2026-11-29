@@ -633,6 +633,10 @@ async function bfFetchExtras() {
 // ── 1 · Regional pressure charts ────────────────────────────────────────────────
 let _bfPressure = null;
 let _bfPressureRequest = 0;
+let bfRioAnalysisCycle = '';
+const bfCycleUtc = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'UTC', hourCycle: 'h23', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
+});
 
 function bfPressureKey() {
   const pos = currentLatLon();
@@ -668,16 +672,17 @@ async function bfFetchPressureCharts() {
 }
 
 function bfVisiblePressureCharts() {
-  const charts = bfPressurePayload()?.charts || [];
+  const payload = bfPressurePayload();
+  const charts = payload?.charts || [];
   if (!charts.length) return [];
+  if (payload.region === 'rio') {
+    const chosen = charts.find(chart => chart.valid_utc === bfRioAnalysisCycle);
+    const bulletin = charts.find(chart => chart.valid_utc === payload.synopsis?.valid_utc);
+    return [chosen || bulletin || charts[0]];
+  }
   const analysis = charts.find(c => c.kind === 'analysis' || c.step_h === 0) || charts[0];
   const forecasts = charts.filter(c => c.kind === 'forecast' || c.step_h > 0);
-  const { startTime, endTime } = bfGetRangeTimes();
-  const midpoint = bfRegionIsRio() && startTime && endTime
-    ? (Date.parse(startTime) + Date.parse(endTime)) / 2 : null;
-  const nextDay = midpoint == null
-    ? forecasts.find(c => c.step_h === 24) || forecasts.find(c => c.step_h > 12)
-    : forecasts.sort((a, b) => Math.abs(Date.parse(a.valid_utc) - midpoint) - Math.abs(Date.parse(b.valid_utc) - midpoint))[0];
+  const nextDay = forecasts.find(c => c.step_h === 24) || forecasts.find(c => c.step_h > 12);
   return [...new Map([analysis, nextDay].filter(Boolean).map(c => [c.step_h, c])).values()];
 }
 
@@ -692,7 +697,7 @@ function bfSourceUrl(input) {
 }
 
 function bfPressureCaption(chart) {
-  const analysis = chart.source === 'Brazilian Navy CHM' ? 'Surface analysis · pressure and fronts' : 'Surface analysis';
+  const analysis = chart.source === 'Brazilian Navy CHM' ? 'CHM surface analysis' : 'Surface analysis';
   const product = chart.kind === 'analysis' || chart.step_h === 0 ? analysis : `Forecast T+${chart.step_h}h`;
   const time = chart.valid_utc ? ` · ${bfFmt(chart.valid_utc)} (${appTime.label()})` : '';
   return `${product}${time}`;
@@ -703,6 +708,7 @@ function bfPressureSources(payload) {
   return [
     ['Brazilian Navy analysis', payload?.source_url || 'https://www.marinha.mil.br/chm/dados-do-smm-cartas-sinoticas/cartas-sinoticas'],
     ['CHM front and chart symbols', 'https://www.marinha.mil.br/chm/sites/www.marinha.mil.br.chm/files/chm_simbologia.pdf'],
+    ['INMET synoptic archive', 'https://portal.inmet.gov.br/cartasinotica'],
     ['ECMWF pressure forecast', payload?.forecast?.url],
     ['Alerta Rio radar', payload?.radar?.url || 'https://dashboardradar.cor.rio/'],
     ['GOES-19 satellite', payload?.satellite?.url],
@@ -746,21 +752,20 @@ function bfMakeImageExpandable(img, caption) {
   });
 }
 
-let bfSynopticView = 'systems';
-
-function bfRenderSynopticView(payload) {
+function bfRenderRioAnalysisControls(payload, chart) {
   const synopsis = payload?.synopsis;
-  const map = window.briefingSynopticMap;
   const rio = bfRegionIsRio();
   const hasBulletin = rio && !!synopsis?.text;
-  const hasSystems = hasBulletin && map?.hasSystems(synopsis.text);
-  const showSystems = hasSystems && bfSynopticView === 'systems';
+  const select = document.getElementById('bfSynopticCycle');
+  const charts = rio ? payload?.charts || [] : [];
   document.getElementById('bfSynopticControls').hidden = !rio;
-  document.getElementById('bfSynopticSwitch').hidden = !hasSystems;
-  document.getElementById('bfSynopticSystemsButton').setAttribute('aria-pressed', String(!!showSystems));
-  document.getElementById('bfSynopticChartButton').setAttribute('aria-pressed', String(!showSystems));
-  document.getElementById('bfSynopticSystems').hidden = !showSystems;
-  document.getElementById('bfPressureGrid').hidden = !!showSystems;
+  document.getElementById('bfSynopticCycleLabel').hidden = charts.length < 2;
+  select.replaceChildren(...charts.map(({valid_utc}) => {
+    const time = bfCycleUtc.format(bfParseUtc(valid_utc));
+    const note = valid_utc === synopsis?.valid_utc ? ' · marine bulletin cycle' : '';
+    return new Option(`${time} UTC${note}`, valid_utc);
+  }));
+  if (chart) select.value = chart.valid_utc;
   document.getElementById('bfSynopticBulletin').hidden = !hasBulletin;
   if (hasBulletin) {
     document.getElementById('bfSynopticBulletinTime').textContent =
@@ -771,21 +776,11 @@ function bfRenderSynopticView(payload) {
     source.hidden = !url;
     if (url) source.href = url;
   }
-  if (showSystems) {
-    const host = document.getElementById('bfSynopticMap');
-    if (host.offsetWidth) map.render(host, synopsis.text);
-  }
-  return !!showSystems;
 }
 
-[
-  ['bfSynopticSystemsButton', 'systems'],
-  ['bfSynopticChartButton', 'chart'],
-].forEach(([id, view]) => {
-  document.getElementById(id)?.addEventListener('click', () => {
-    bfSynopticView = view;
-    bfRenderPressureCharts();
-  });
+document.getElementById('bfSynopticCycle')?.addEventListener('change', event => {
+  bfRioAnalysisCycle = event.target.value;
+  bfRenderPressureCharts();
 });
 
 function bfRenderPressureCharts() {
@@ -793,7 +788,8 @@ function bfRenderPressureCharts() {
   const meta = document.getElementById('bfPressureMeta');
   if (!grid) return;
   const payload = bfPressurePayload();
-  const showSystems = bfRenderSynopticView(payload);
+  const show = bfVisiblePressureCharts();
+  bfRenderRioAnalysisControls(payload, show[0]);
   const links = document.getElementById('bfPressureLinks');
   const sources = bfPressureSources(payload);
   const sourceDetails = document.getElementById('bfPressureSourceDetails');
@@ -807,17 +803,12 @@ function bfRenderPressureCharts() {
     link.rel = 'noopener noreferrer';
     links?.append(link);
   });
-  const show = bfVisiblePressureCharts();
   grid.replaceChildren();
   const source = payload?.source || (bfRegionIsRio() ? 'Brazilian Navy · South Atlantic' : 'Met Office surface pressure');
-  if (meta && showSystems) {
-    const { valid_utc, source: bulletin } = payload.synopsis;
-    meta.textContent = `· ${bulletin} · ${bfFmt(valid_utc)} (${appTime.label()})`;
-  } else if (meta) {
+  if (meta) {
     const age = show[0]?.valid_utc ? Date.now() - Date.parse(show[0].valid_utc) : 0;
     meta.textContent = `· ${source}${show.length ? age > 0 ? ` · ${fcAge(show[0].valid_utc)}` : '' : ' · chart unavailable'}${payload?.stale ? ' · cached' : ''}`;
   }
-  if (showSystems) return;
   show.forEach(c => {
     const url = bfSourceUrl(c.image_url || c.url);
     if (!url) return;

@@ -92,7 +92,7 @@ def test_meteoromarinha_validity_is_independent_of_chart(monkeypatch):
             return httpx.Response(206, content=rio_synoptic.PNG_SIGNATURE)
         return httpx.Response(404)
 
-    monkeypatch.setattr(rio_synoptic, "_chart", None)
+    monkeypatch.setattr(rio_synoptic, "_charts", {})
     monkeypatch.setattr(rio_synoptic, "_synopsis", None)
     monkeypatch.setattr(rio_synoptic, "_cache_until", 0)
     monkeypatch.setattr(rio_synoptic.httpx, "AsyncClient", lambda **kwargs: client_class(transport=httpx.MockTransport(mock)))
@@ -108,17 +108,59 @@ def test_meteoromarinha_validity_is_independent_of_chart(monkeypatch):
     asyncio.run(test())
 
 
+def test_recent_original_charts_remain_available_during_partial_upstream_failure(monkeypatch):
+    client_class = httpx.AsyncClient
+    successful = {"C26120700.png", "C26120612.png", "C26120600.png"}
+    requests = set()
+
+    def mock(request):
+        filename = request.url.path.rsplit("/", 1)[-1]
+        requests.add(filename)
+        if filename in successful:
+            return httpx.Response(206, content=rio_synoptic.PNG_SIGNATURE)
+        return httpx.Response(404)
+
+    monkeypatch.setattr(rio_synoptic, "_charts", {})
+    monkeypatch.setattr(rio_synoptic, "_cache_until", 0)
+    monkeypatch.setattr(rio_synoptic.httpx, "AsyncClient", lambda **kwargs: client_class(transport=httpx.MockTransport(mock)))
+
+    async def test():
+        now = datetime(2026, 12, 7, 14, tzinfo=UTC)
+        first = await rio_synoptic.rio_pressure_charts(now)
+        assert [chart["url"].split("/")[-1] for chart in first["charts"]] == [
+            "C26120700.png", "C26120612.png", "C26120600.png",
+        ]
+        assert "C26120712.png" in requests
+        assert not first["stale"]
+
+        successful.clear()
+        successful.add("C26120612.png")
+        monkeypatch.setattr(rio_synoptic, "_cache_until", 0)
+        second = await rio_synoptic.rio_pressure_charts(now)
+        assert second["charts"] == first["charts"]
+        assert not second["stale"]
+
+        later = await rio_synoptic.rio_pressure_charts(datetime(2026, 12, 8, 1, tzinfo=UTC))
+        assert later["charts"] == first["charts"][:-1]
+        assert later["stale"]
+
+    asyncio.run(test())
+
+
 def test_image_route_only_requests_current_chm_cycle(monkeypatch):
     now = datetime(2026, 11, 29, 13, tzinfo=UTC)
     requests = []
     png = rio_synoptic.PNG_SIGNATURE + b"sample"
+    updated = rio_synoptic.PNG_SIGNATURE + b"reissued"
+    clock = [0]
     client = httpx.AsyncClient
 
     def mock(request):
         requests.append(str(request.url))
-        return httpx.Response(200, content=png)
+        return httpx.Response(200, content=png if len(requests) == 1 else updated)
 
     monkeypatch.setattr(rio_synoptic, "_image_cache", {})
+    monkeypatch.setattr(rio_synoptic, "monotonic", lambda: clock[0])
     monkeypatch.setattr(rio_synoptic.httpx, "AsyncClient", lambda **kwargs: client(transport=httpx.MockTransport(mock)))
 
     async def test():
@@ -127,6 +169,8 @@ def test_image_route_only_requests_current_chm_cycle(monkeypatch):
         assert await rio_synoptic.rio_pressure_image("C26113000.png", now) is None
         assert await rio_synoptic.rio_pressure_image("C26112912.png", now) == png
         assert await rio_synoptic.rio_pressure_image("C26112912.png", now) == png
+        clock[0] += 301
+        assert await rio_synoptic.rio_pressure_image("C26112912.png", now) == updated
 
     asyncio.run(test())
-    assert requests == ["https://pam.marinha.mil.br/data/sinotica/C26112912.png"]
+    assert requests == ["https://pam.marinha.mil.br/data/sinotica/C26112912.png"] * 2

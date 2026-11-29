@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Wind Validation</title>
-  <link rel="stylesheet" href="/static/styles.css?v=48" />
+  <link rel="stylesheet" href="/static/styles.css?v=49" />
   <link rel="stylesheet" href="/static/overview_imagery.css?v=2" />
   <link rel="stylesheet" href="/static/overview_observations.css?v=1" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin=""/>
@@ -517,15 +517,10 @@
                 <div class="bf-synoptic-chart">
                   <div class="fc-chart-title">Synoptic analysis <span id="bfPressureMeta" class="bf-inline-meta"></span></div>
                   <div id="bfSynopticControls" class="bf-synoptic-controls" hidden>
-                    <div id="bfSynopticSwitch" class="bf-synoptic-switch" role="group" aria-label="Synoptic views" hidden>
-                      <button type="button" class="btn-secondary" id="bfSynopticSystemsButton" aria-controls="bfSynopticSystems" aria-pressed="true">Fronts &amp; systems</button>
-                      <button type="button" class="btn-secondary" id="bfSynopticChartButton" aria-controls="bfPressureGrid" aria-pressed="false">Official chart</button>
-                    </div>
+                    <label id="bfSynopticCycleLabel" for="bfSynopticCycle" hidden>CHM chart
+                      <select id="bfSynopticCycle"></select>
+                    </label>
                     <a class="workspace-link" href="https://cor.rio/category/previsao-do-tempo/" target="_blank" rel="noopener noreferrer">Rio forecast bulletin ↗</a>
-                  </div>
-                  <div id="bfSynopticSystems" hidden>
-                    <div id="bfSynopticMap" class="bf-synoptic-map" role="region" aria-label="Map of fronts and pressure systems reported by the Brazilian Navy"></div>
-                    <p class="bf-synoptic-map-note">Lines connect the positions reported by the Brazilian Navy.</p>
                   </div>
                   <div id="bfPressureGrid" class="bf-pressure-grid"></div>
                   <details id="bfSynopticBulletin" class="bf-chart-sources" hidden>
@@ -638,8 +633,7 @@
   <script src="/static/overview_map.js?v=2"></script>
   <script src="/static/forecast.js?v=51"></script>
   <script src="/static/weather.js?v=32"></script>
-  <script src="/static/briefing_synoptic_map.js?v=2"></script>
-  <script src="/static/briefing.js?v=46"></script>
+  <script src="/static/briefing.js?v=47"></script>
   <script src="/static/forecast_workspace.js?v=3"></script>
   <script src="/static/navigation.js?v=2"></script>
 </body>

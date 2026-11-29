@@ -21,11 +21,13 @@ _BULLETIN_ANALYSIS = re.compile(
     re.IGNORECASE,
 )
 _MONTHS = "JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC".split()
+_CHART_CYCLES = 4
+_IMAGE_TTL_SECONDS = 300
 _cache_until = 0.0
-_chart = None
+_charts: dict[datetime, dict] = {}
 _synopsis = None
 _lock = asyncio.Lock()
-_image_cache: dict[str, bytes] = {}
+_image_cache: dict[str, tuple[float, bytes]] = {}
 _image_lock = asyncio.Lock()
 
 
@@ -116,8 +118,10 @@ async def rio_pressure_image(filename: str, now: datetime | None = None) -> byte
     if not timedelta(0) <= now - valid <= timedelta(hours=48):
         return None
     async with _image_lock:
-        if filename in _image_cache:
-            return _image_cache[filename]
+        cached = _image_cache.get(filename)
+        if cached and monotonic() < cached[0]:
+            return cached[1]
+        _image_cache.pop(filename, None)
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(12, connect=4)) as client:
                 async with client.stream("GET", CHART_BASE + filename) as response:
@@ -132,35 +136,33 @@ async def rio_pressure_image(filename: str, now: datetime | None = None) -> byte
         if not contents.startswith(PNG_SIGNATURE):
             return None
         data = bytes(contents)
-        if len(_image_cache) >= 3:
+        if len(_image_cache) >= _CHART_CYCLES:
             _image_cache.pop(next(iter(_image_cache)))
-        _image_cache[filename] = data
+        _image_cache[filename] = (monotonic() + _IMAGE_TTL_SECONDS, data)
         return data
 
 
 async def rio_pressure_charts(now: datetime | None = None) -> dict:
-    """Return the latest verified chart and independent regional products."""
-    global _chart, _synopsis, _cache_until
+    """Return the verified original charts for the four latest CHM cycles."""
+    global _charts, _synopsis, _cache_until
     now = now or datetime.now(UTC)
+    slot = now.replace(hour=(now.hour // 12) * 12, minute=0, second=0, microsecond=0)
+    times = [slot - timedelta(hours=12 * i) for i in range(_CHART_CYCLES)]
     if monotonic() >= _cache_until:
         async with _lock:
             if monotonic() >= _cache_until:
-                slot = now.replace(hour=(now.hour // 12) * 12, minute=0, second=0, microsecond=0)
-                times = [slot - timedelta(hours=12 * i) for i in range(4)]
                 async with httpx.AsyncClient(timeout=4) as client:
                     synopsis, *candidates = await asyncio.gather(
-                        _available_synopsis(client, now), *(_available_analysis(client, valid) for valid in times[:2])
+                        _available_synopsis(client, now), *(_available_analysis(client, valid) for valid in times)
                     )
-                    if not any(candidates):
-                        candidates = await asyncio.gather(*(_available_analysis(client, valid) for valid in times[2:]))
-                latest = next((chart for chart in candidates if chart), None)
-                if latest:
-                    _chart = latest
+                _charts = {valid: _charts[valid] for valid in times if valid in _charts}
+                for valid, candidate in zip(times, candidates, strict=True):
+                    if candidate:
+                        _charts[valid] = candidate
                 if synopsis and (_synopsis is None or synopsis["valid_utc"] >= _synopsis["valid_utc"]):
                     _synopsis = synopsis
-                _cache_until = monotonic() + (900 if latest else 300)
-    age = now - datetime.fromisoformat(_chart["valid_utc"]) if _chart else None
-    usable = age is not None and timedelta(0) <= age <= timedelta(hours=48)
+                _cache_until = monotonic() + (900 if any(candidates) else 300)
+    available = [valid for valid in times if valid in _charts]
     synopsis = None
     if _synopsis:
         synopsis_time = datetime.fromisoformat(_synopsis["valid_utc"])
@@ -170,9 +172,9 @@ async def rio_pressure_charts(now: datetime | None = None) -> dict:
         "region": "rio",
         "source": "Brazilian Navy CHM · South Atlantic",
         "source_url": PAM_URL,
-        "charts": [_chart] if usable else [],
+        "charts": [_charts[valid] for valid in available],
         "synopsis": synopsis,
-        "stale": bool(usable and age > timedelta(hours=18)),
+        "stale": bool(available and now - available[0] > timedelta(hours=18)),
         "forecast": {"source": "ECMWF IFS via Global Weather Charts", "url": "https://globalweathercharts.com/south-america"},
         "radar": {"source": "Alerta Rio · COR", "url": "https://dashboardradar.cor.rio/"},
         "satellite": {"source": "NOAA GOES-19", "url": "https://www.star.nesdis.noaa.gov/GOES/sector.php?sat=G19&sector=ssa"},
