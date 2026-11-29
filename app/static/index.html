@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Wind Validation</title>
-  <link rel="stylesheet" href="/static/styles.css?v=44" />
+  <link rel="stylesheet" href="/static/styles.css?v=45" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin=""/>
 </head>
 <body>
@@ -110,8 +110,26 @@
         <a class="tab active" data-tab="forecast" href="#forecast" aria-current="page"><span>Forecast</span><small>Wind &amp; outlook</small></a>
         <a class="tab" data-tab="validation" href="#validation"><span>Analysis</span><small>Model performance</small></a>
         <a class="tab" data-tab="briefing" href="#briefing"><span>Briefing</span><small>Prepare &amp; share</small></a>
-        <a class="tab tab-link" href="/currents" title="SHOM tidal current atlas — Pornichet / La Baule"><span>Currents &nearr;</span><small>Tidal atlas</small></a>
+        <a id="currentsNav" class="tab tab-link" href="/currents" title="SHOM tidal current atlas — Pornichet / La Baule"><span>Currents &nearr;</span><small>Tidal atlas</small></a>
       </nav>
+
+      <section id="rioControls" class="rio-controls panel" aria-labelledby="rioControlsTitle" hidden>
+        <div class="rio-controls-heading">
+          <h2 id="rioControlsTitle">SSL Gold Cup · Rio</h2>
+          <a class="workspace-link" href="https://onb.sslgoldcup.com/finals2026/index.php/en/onb-documents" target="_blank" rel="noopener noreferrer">Official notice board &nearr;</a>
+        </div>
+        <div class="rio-time-controls">
+          <label>Race date (Rio) <input id="rioRaceDate" type="date"></label>
+          <label>From <input id="rioRaceFrom" type="time"></label>
+          <label>To <input id="rioRaceTo" type="time"></label>
+          <button id="rioRaceApply" type="button">Set window</button>
+          <button id="rioRaceClear" class="btn-secondary" type="button">Clear</button>
+          <label class="rio-time-zone">Display time
+            <select id="rioTimeZone"><option value="location">Rio time</option><option value="utc">UTC</option></select>
+          </label>
+        </div>
+        <p id="rioRaceStatus" class="fc-status" role="status"></p>
+      </section>
 
       <!-- Validation tab -->
       <div id="tab-validation" class="tab-panel">
@@ -202,10 +220,19 @@
           </div>
           <section id="fcOverview" role="tabpanel" aria-labelledby="fcViewOverview" data-forecast-panel="overview">
           <section class="fc-now" aria-labelledby="fcNowHeading">
-            <div class="fc-section-heading"><h2 id="fcNowHeading">Now</h2><span>Observed wind · 10 m · local time</span></div>
+            <div class="fc-section-heading"><h2 id="fcNowHeading">Now</h2><span id="fcNowTimeLabel">Observed wind · local time</span></div>
+            <p id="fcRioNowStatus" class="fc-status" role="status" hidden></p>
             <div id="fcNowStations" class="fc-now-stations"><p class="fc-empty">Observations will appear when a location is ready.</p></div>
           </section>
 
+          <section id="rioRaceForecast" class="panel rio-race-forecast" aria-labelledby="rioRaceForecastTitle" hidden>
+            <div class="fc-section-heading"><h2 id="rioRaceForecastTitle">Race window</h2></div>
+            <div id="rioRaceForecastContent"></div>
+          </section>
+          <section id="rioBuoyPanel" class="rio-race-forecast" aria-labelledby="rioBuoyHeading" hidden>
+            <div class="fc-section-heading"><h2 id="rioBuoyHeading">Coastal observations</h2><span>Wind and waves outside the race area</span></div>
+            <div id="rioBuoyLinks" class="rio-marine-stations"></div>
+          </section>
 
 
           <section class="fc-changes" aria-labelledby="fcChangesHeading">
@@ -391,9 +418,10 @@
             <p>Load a forecast for your location, or open a saved briefing above.</p>
             <a href="#forecast" class="workspace-link">Go to Forecast &rarr;</a>
           </section>
+          <div id="bfSynopticFallback" hidden></div>
           <div id="bfForecastTools" hidden>
             <div class="bf-actions">
-              <div class="bf-range">
+              <div class="bf-range" id="bfForecastRange">
                 <label class="bf-range-label">From<select id="bfRangeStart"></select></label>
                 <label class="bf-range-label">To<select id="bfRangeEnd"></select></label>
               </div>
@@ -406,6 +434,7 @@
             <details class="bf-options"><summary>Report options <span>Models, maps &amp; export</span></summary>
               <div class="bf-btn-group">
               <button id="bfWindmapBtn" class="btn-secondary" title="Generate animated wind map GIF">Wind Map GIF</button>
+              <span id="bfWindmapAvailability" class="fc-status" hidden>Native wind maps require a matching GRIB upload in Rio.</span>
               <label class="bf-include-label" title="Embed wind map snapshots in the printed report">
                 <input type="checkbox" id="bfIncludeWindmaps">
                 <span>Wind maps</span>
@@ -457,11 +486,13 @@
               <textarea id="bfNotes" class="bf-notes" placeholder="What happens today, in a few bullets — use Auto-fill summary as a starting point.&#10;&#10;• Wind + shifts: ...&#10;• Risks (rain/squalls): ...&#10;• Current / waves: ...&#10;• Temp / sun: ...&#10;• Confidence: ..."></textarea>
             </div>
 
-            <!-- 1 · Synoptic overview: Met Office pressure charts + big-picture text -->
-            <div class="panel bf-section" id="bfSynopticSection">
-              <div class="fc-chart-title">1 &middot; Synoptic Overview <span id="bfPressureMeta" class="bf-inline-meta"></span></div>
-              <div id="bfPressureGrid" class="bf-pressure-grid"></div>
-              <textarea id="bfSynoptic" class="bf-notes bf-step-notes" placeholder="Big picture: highs/lows and drivers, fronts, evolution over the race window..."></textarea>
+            <div id="bfSynopticHome">
+              <div class="panel bf-section" id="bfSynopticSection">
+                <div class="fc-chart-title">1 &middot; Synoptic Overview <span id="bfPressureMeta" class="bf-inline-meta"></span></div>
+                <div id="bfPressureGrid" class="bf-pressure-grid"></div>
+                <div id="bfPressureLinks" class="rio-source-links"></div>
+                <textarea id="bfSynoptic" class="bf-notes bf-step-notes" placeholder="Big picture: highs/lows and drivers, fronts, evolution over the race window..."></textarea>
+              </div>
             </div>
 
             <!-- 2 · Gradient wind baseline -->
@@ -509,9 +540,12 @@
             </div>
 
             <!-- 5 · Current & waves (evidence only) -->
-            <div class="panel bf-section" id="bfCurrentPanel" style="display:none">
-              <div class="fc-chart-title">5 &middot; Ocean Current  <span id="bfCurrentMeta" style="font-weight:400;font-size:11px;color:#64748b"></span></div>
-              <div id="bfCurrentChart"></div>
+            <div id="bfCurrentHome">
+              <div class="panel bf-section" id="bfCurrentPanel" style="display:none">
+                <div class="fc-chart-title"><span id="bfCurrentHeading">5 &middot; Ocean Current</span> <span id="bfCurrentMeta" class="bf-inline-meta"></span></div>
+                <div id="bfCurrentChart"></div>
+                <div id="bfCurrentLinks" class="rio-source-links"></div>
+              </div>
             </div>
 
             <div class="panel bf-section" id="bfWavesPanel" style="display:none">
@@ -546,10 +580,12 @@
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script src="https://cdn.plot.ly/plotly-2.35.0.min.js"></script>
-  <script src="/static/app.js?v=46"></script>
-  <script src="/static/forecast.js?v=49"></script>
-  <script src="/static/weather.js?v=31"></script>
-  <script src="/static/briefing.js?v=42"></script>
+  <script src="/static/timezone.js?v=1"></script>
+  <script src="/static/rio.js?v=1"></script>
+  <script src="/static/app.js?v=47"></script>
+  <script src="/static/forecast.js?v=50"></script>
+  <script src="/static/weather.js?v=32"></script>
+  <script src="/static/briefing.js?v=43"></script>
   <script src="/static/forecast_workspace.js?v=1"></script>
   <script src="/static/navigation.js?v=1"></script>
 </body>

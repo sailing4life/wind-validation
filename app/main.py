@@ -9,7 +9,7 @@ import re
 import shutil
 import uuid
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 logger = logging.getLogger("wind_validation")
@@ -23,6 +23,7 @@ from .catalog import catalog_as_dict
 from .config import SETTINGS
 from .domain import ForecastValue
 from .forecast_broker import ForecastBroker
+from .geo import is_rio_bay
 from .ingestion import IngestionService
 from .location_fingerprint import LocationFingerprintService
 from .monitoring import LocationMonitoringService
@@ -189,16 +190,33 @@ async def push_forecasts(payload: ForecastPushRequest, x_ingest_token: str = Hea
         raise HTTPException(status_code=401, detail="Invalid ingest token")
     if not store.enabled:
         raise HTTPException(status_code=503, detail="Forecast archive requires a configured DATABASE_URL")
+    fetched_at = datetime.now(UTC) if payload.model_id in {"wrf_rio", "fuxicfd_rio"} else None
     rows = [
         ForecastValue(
             model_id=payload.model_id, run_time_utc=payload.run_time_utc, valid_time_utc=p.valid_time_utc,
             lat=p.lat, lon=p.lon, u10=p.u10, v10=p.v10, gust_ms=p.gust_ms, temp_c=p.temp_c,
+            fetched_at_utc=fetched_at,
         )
         for p in payload.points
     ]
     await asyncio.to_thread(store.save_forecasts, rows)
     logger.info("forecast_push: %d points for %s run %s", len(rows), payload.model_id, payload.run_time_utc.isoformat())
     return {"model_id": payload.model_id, "run_time_utc": payload.run_time_utc, "stored": len(rows)}
+
+
+@app.get("/api/rio/observations")
+async def rio_observations(
+    lat: float = Query(..., ge=-90, le=90),
+    lon: float = Query(..., ge=-180, le=180),
+    radius_km: float = Query(40, ge=1, le=150),
+) -> dict:
+    from .rio_buoys import rio_buoys
+
+    if not is_rio_bay(lat, lon):
+        raise HTTPException(status_code=404, detail="Outside Rio observation coverage")
+    data, coastal = await asyncio.gather(asyncio.to_thread(broker.rio_now, lat, lon, radius_km), rio_buoys())
+    return {**data, **coastal}
+
 
 @app.get("/api/locations")
 def list_locations() -> dict:
@@ -233,24 +251,37 @@ def location_snapshot(location_id: int, response: Response) -> dict:
             "refresh_interval_seconds": SETTINGS.refresh_interval_seconds}
 
 
-def _windmap_model_params(model_id: str) -> tuple[str, str]:
-    """Map a forecast model ID to (endpoint_url, model_param) for Open-Meteo."""
+def _windmap_model_params(model_id: str, lat: float, lon: float) -> tuple[str, str]:
+    """Resolve the requested model to an available native GRIB product."""
     if model_id.startswith("upload_"):
         upload_id = model_id[len("upload_"):]
         path = _uploaded_gribs.get(upload_id)
         if path is None:
-            raise ValueError(f"Uploaded GRIB '{upload_id}' not found (may have been deleted).")
+            raise ValueError("The uploaded GRIB is no longer available. Upload it again in Briefing.")
         return ("", f"local_upload:{path}")
-    if model_id == "aladin_cz":
-        return ("", "aladin_cz")
     model_map = {
-        "harmonie_nl":  (SETTINGS.openmeteo_knmi_url,     SETTINGS.openmeteo_knmi_model),
-        "arome_hd":     (SETTINGS.openmeteo_arome_hd_url, SETTINGS.openmeteo_arome_hd_model),
-        "icon_eu":      (SETTINGS.openmeteo_icon_eu_url,  SETTINGS.openmeteo_icon_eu_model),
-        "arpege":       (SETTINGS.openmeteo_arpege_url,   SETTINGS.openmeteo_arpege_model),
-        "ecmwf_global": (SETTINGS.openmeteo_ecmwf_url,    SETTINGS.openmeteo_ecmwf_model),
+        "harmonie_nl": (
+            "harmonie_s3"
+            if SETTINGS.openmeteo_knmi_model in {"knmi_seamless", "knmi_harmonie_arome_netherlands"}
+            else None
+        ),
+        "arome_france": "arome025",
+        "arpege": {
+            "meteofrance_arpege_europe": "arpege01",
+            "meteofrance_arpege_world": "arpege025",
+            "meteofrance_arpege_world025": "arpege025",
+        }.get(SETTINGS.openmeteo_arpege_model),
+        "arpege_global": "arpege025",
+        "aladin_cz": "aladin_cz",
+        "openwrf": "openwrf",
+        "icon_d2": "icon_d2_dwd",
     }
-    return model_map.get(model_id, model_map["harmonie_nl"])
+    model_param = model_map.get(model_id)
+    if not model_param:
+        raise ValueError("No native wind map is available for this model. You can upload a matching GRIB in Briefing.")
+    if is_rio_bay(lat, lon) and model_param != "arpege025":
+        raise ValueError("This model's native wind map does not cover Guanabara Bay. You can upload a matching GRIB in Briefing.")
+    return ("", model_param)
 
 
 @app.get("/api/windmap-gif")
@@ -263,9 +294,12 @@ async def windmap_gif(
     end_iso:   str   = Query(""),
 ) -> Response:
     """Generate an animated wind-map GIF from native GRIB data, optionally range-filtered."""
-    from .windmap import generate_wind_gif  # lazy import — only needed when called
+    try:
+        endpoint_url, model_param = _windmap_model_params(model, lat, lon)
+    except ValueError as exc:
+        return Response(content=str(exc), status_code=422, media_type="text/plain")
 
-    endpoint_url, model_param = _windmap_model_params(model)
+    from .windmap import generate_wind_gif  # lazy import — only needed when called
 
     if _windmap_sem.locked():
         return Response(content="A wind map is already being generated. Try again in a moment.",
@@ -280,7 +314,7 @@ async def windmap_gif(
     except Exception as exc:
         return Response(content=str(exc), status_code=503, media_type="text/plain")
 
-    filename = f"windmap_{lat:.3f}N_{lon:.3f}E_{model}.gif"
+    filename = f"windmap_{abs(lat):.3f}{'N' if lat >= 0 else 'S'}_{abs(lon):.3f}{'E' if lon >= 0 else 'W'}_{model}.gif"
     return Response(
         content=gif_bytes,
         media_type="image/gif",
@@ -299,10 +333,12 @@ async def windmap_frames(
     end_iso:   str   = Query(""),
 ) -> Response:
     """Return JSON list of {label, time_utc, png_b64} wind-map frames for the briefing."""
-    import json
-    from .windmap import generate_wind_frames  # noqa: PLC0415
+    try:
+        _, model_param = _windmap_model_params(model, lat, lon)
+    except ValueError as exc:
+        return Response(content=str(exc), status_code=422, media_type="text/plain")
 
-    _, model_param = _windmap_model_params(model)
+    from .windmap import generate_wind_frames  # noqa: PLC0415
 
     if _windmap_sem.locked():
         return Response(content="A wind map is already being generated. Try again in a moment.",
@@ -317,7 +353,7 @@ async def windmap_frames(
     except Exception as exc:
         return Response(content=str(exc), status_code=503, media_type="text/plain")
 
-    return Response(content=json.dumps({"frames": frames}), media_type="application/json")
+    return Response(content=json.dumps({"model": model, "frames": frames}), media_type="application/json")
 
 
 _ALLOWED_GRIB_SUFFIXES = {".grib", ".grb", ".grib2", ".grb2"}
@@ -411,6 +447,7 @@ async def forecast_ensemble(
     import math
 
     MS_TO_KT = 1.94384
+    model = "icon_global" if is_rio_bay(lat, lon) else "icon_seamless"
 
     # Request base variable names — the ensemble API returns all member columns
     # automatically (wind_speed_10m_member00 … wind_speed_10m_memberN).
@@ -418,7 +455,7 @@ async def forecast_ensemble(
         "latitude": lat,
         "longitude": lon,
         "hourly": "wind_speed_10m,wind_direction_10m",
-        "models": "icon_seamless",
+        "models": model,
         "wind_speed_unit": "ms",
         "forecast_hours": min(hours, 240),
         "timezone": "UTC",
@@ -436,6 +473,8 @@ async def forecast_ensemble(
     # Detect available member columns from the response
     avail_ws = sorted(k for k in hourly if k.startswith("wind_speed_10m_member"))
     avail_wd = sorted(k for k in hourly if k.startswith("wind_direction_10m_member"))
+    if not times or not avail_ws or not avail_wd:
+        raise HTTPException(status_code=503, detail="No ensemble wind members are available for this location")
 
     def _pct(sv: list, p: float) -> float:
         n = len(sv)
@@ -493,11 +532,14 @@ async def forecast_ensemble(
         for i in range(len(times))
         if tws["p90"][i] is not None and tws["p10"][i] is not None
     ]
-    mean_spread = round(sum(spreads) / len(spreads), 1) if spreads else 0.0
+    if not spreads:
+        raise HTTPException(status_code=503, detail="No ensemble wind data is available for this location")
+    mean_spread = round(sum(spreads) / len(spreads), 1)
     spread_label = "tight" if mean_spread < 4 else "wide" if mean_spread > 10 else "moderate"
 
     return {
-        "model": "icon_seamless",
+        "model": model,
+        "source": "DWD ICON-EPS Global" if model == "icon_global" else "DWD ICON-EPS Seamless",
         "n_members": len(avail_ws),
         "tws": tws,
         "twd": twd,
@@ -706,8 +748,16 @@ async def current_atlas_tides(
 
 
 @app.get("/api/pressure-charts")
-async def pressure_charts() -> dict:
+async def pressure_charts(
+    lat: float | None = Query(None, ge=-90, le=90),
+    lon: float | None = Query(None, ge=-180, le=180),
+) -> dict:
     """Met Office surface pressure chart URLs (analysis + forecast steps), scraped and cached."""
+    if lat is not None and lon is not None and is_rio_bay(lat, lon):
+        from .rio_synoptic import rio_pressure_charts
+
+        return await rio_pressure_charts()
+
     import re
     import time
 
@@ -762,8 +812,11 @@ async def briefing_extras(
     lon: float = Query(..., ge=-180.0, le=180.0),
     hours: int = Query(48, ge=6, le=168),
 ) -> dict:
-    """Waves (marine API) + cloud cover / CAPE (ICON-EU) for the crew summary."""
+    """Return optional marine and atmospheric fields suitable for the location."""
     fh = min(hours, 168)
+    rio = is_rio_bay(lat, lon)
+    sky_url = SETTINGS.openmeteo_icon_global_url if rio else SETTINGS.openmeteo_icon_eu_url
+    sky_model = SETTINGS.openmeteo_icon_global_model if rio else SETTINGS.openmeteo_icon_eu_model
 
     marine_params = {
         "latitude": lat,
@@ -776,7 +829,7 @@ async def briefing_extras(
         "latitude": lat,
         "longitude": lon,
         "hourly": "cloud_cover,cape",
-        "models": SETTINGS.openmeteo_icon_eu_model,
+        "models": sky_model,
         "forecast_hours": fh,
         "timezone": "UTC",
     }
@@ -784,24 +837,27 @@ async def briefing_extras(
     waves: dict | None = None
     sky: dict | None = None
     # Both optional sources share the forecast cache and quota cooldown.
-    # Marine API 400s on land points — waves are optional
+    # The global marine grid does not resolve waves within Guanabara Bay.
+    if not rio:
+        try:
+            resp = await async_get_openmeteo(SETTINGS.openmeteo_marine_url, marine_params)
+            resp.raise_for_status()
+            h = resp.json().get("hourly", {})
+            waves = {
+                "times": [t if t.endswith("Z") else t + "Z" for t in h.get("time", [])],
+                "height_m": h.get("wave_height") or [],
+                "direction_deg": h.get("wave_direction") or [],
+                "period_s": h.get("wave_period") or [],
+            }
+        except Exception:
+            waves = None
     try:
-        resp = await async_get_openmeteo(SETTINGS.openmeteo_marine_url, marine_params)
-        resp.raise_for_status()
-        h = resp.json().get("hourly", {})
-        waves = {
-            "times": [t if t.endswith("Z") else t + "Z" for t in h.get("time", [])],
-            "height_m": h.get("wave_height") or [],
-            "direction_deg": h.get("wave_direction") or [],
-            "period_s": h.get("wave_period") or [],
-        }
-    except Exception:
-        waves = None
-    try:
-        resp = await async_get_openmeteo(SETTINGS.openmeteo_icon_eu_url, sky_params)
+        resp = await async_get_openmeteo(sky_url, sky_params)
         resp.raise_for_status()
         h = resp.json().get("hourly", {})
         sky = {
+            "model": sky_model,
+            "source": "DWD ICON Global" if rio else "DWD ICON Europe",
             "times": [t if t.endswith("Z") else t + "Z" for t in h.get("time", [])],
             "cloud_cover_pct": h.get("cloud_cover") or [],
             "cape_jkg": h.get("cape") or [],
@@ -952,6 +1008,8 @@ async def ocean_current(
     lat:   float = Query(..., ge=-90.0,  le=90.0),
     lon:   float = Query(..., ge=-180.0, le=180.0),
     hours: int   = Query(48,  ge=1,      le=120),
+    start_utc: datetime | None = Query(None),
+    end_utc: datetime | None = Query(None),
 ) -> dict:
     """Fetch hourly ocean current (speed in kt + direction).
 
@@ -959,6 +1017,21 @@ async def ocean_current(
     coverage (Le Croisic - Loire estuary); falls back to Open-Meteo's global
     ocean model everywhere else, and if the SHOM path itself fails.
     """
+    if is_rio_bay(lat, lon):
+        from .rio_tide import guanabara_current, ilha_fiscal_tide
+
+        if (start_utc is None) != (end_utc is None):
+            raise HTTPException(status_code=422, detail="Provide both start_utc and end_utc")
+        if start_utc is None:
+            start_utc = datetime.now(UTC)
+            end_utc = start_utc + timedelta(hours=hours)
+        if start_utc.utcoffset() is None or end_utc.utcoffset() is None:
+            raise HTTPException(status_code=422, detail="Tide window requires a timezone offset")
+        if not timedelta(0) < end_utc - start_utc <= timedelta(hours=120):
+            raise HTTPException(status_code=422, detail="Tide window must span up to 120 hours")
+        tide = await ilha_fiscal_tide(start_utc.astimezone(UTC), end_utc.astimezone(UTC))
+        return {"region": "rio", **tide, **guanabara_current()}
+
     from .currents_atlas import in_coverage  # noqa: PLC0415
 
     if in_coverage(lat, lon):

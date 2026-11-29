@@ -1713,3 +1713,39 @@ a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
   .fc-detail-plots { grid-template-columns: 1fr; gap: 20px; }
   .fc-detail-header h2 { font-size: 19px; }
 }
+
+.rio-controls {
+  margin: 18px 28px 0;
+  padding: 14px 16px;
+  background: #f3f8fb;
+  border: 1px solid #d5e3eb;
+}
+.rio-controls-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.rio-controls-heading h2 { margin: 0; color: var(--ink); font-size: 16px; }
+.rio-controls-heading .workspace-link { padding: 0; }
+.rio-time-controls { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+.rio-time-controls label { color: var(--ink-muted); font-size: 11px; }
+.rio-time-controls input, .rio-time-controls select { margin-top: 3px; min-height: 35px; }
+.rio-time-controls .rio-time-zone { margin-left: auto; }
+.rio-controls .fc-status { margin: 8px 0 0; }
+.rio-race-forecast { margin: 18px 0; padding: 14px 16px; }
+.rio-race-table-wrap { overflow-x: auto; }
+.rio-race-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.rio-race-table :is(th, td) { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+.rio-race-table thead { color: var(--ink-muted); }
+.rio-race-table td small { display: block; margin-top: 3px; color: var(--ink-muted); }
+.rio-source-links { display: flex; gap: 8px 16px; flex-wrap: wrap; font-size: 12px; margin: 8px 0; }
+.rio-source-links:empty { display: none; }
+.rio-source-links a { color: var(--accent); }
+.rio-marine-stations { display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)); gap: 12px; }
+.rio-marine-station { display: grid; align-content: start; gap: 5px; padding: 12px; border: 1px solid var(--line); border-radius: 5px; }
+.rio-marine-station .workspace-link { padding: 0; }
+.rio-marine-station p { margin: 3px 0 0; font-size: 12px; }
+.rio-marine-station small { color: var(--ink-muted); font-size: 10px; }
+.rio-marine-station small.is-stale { color: #a75b16; }
+.fc-now-reference:hover { background: transparent; border-color: transparent; }
+#fcRioNowStatus { margin-bottom: 12px; }
+@media (max-width: 768px) {
+  .rio-controls { margin-inline: 14px; }
+  .rio-time-controls .rio-time-zone { margin-left: 0; }
+}

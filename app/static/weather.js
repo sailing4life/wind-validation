@@ -14,21 +14,8 @@ const WX_REGIMES = {
   mixed_transition: { label: 'Mixed transition', color: '#64748b' },
 };
 
-function wxParseUtc(isoStr) {
-  return new Date(isoStr.endsWith('Z') ? isoStr : `${isoStr}Z`);
-}
-
-function wxLocalISO(isoStr) {
-  const d = wxParseUtc(isoStr);
-  const pad = n => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
 function wxFmtHour(isoStr) {
-  const d = wxParseUtc(isoStr);
-  const pad = n => String(n).padStart(2, '0');
-  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  return `${pad(d.getDate())} ${months[d.getMonth()]} ${pad(d.getHours())}:00`;
+  return appTime.format(isoStr);
 }
 
 function wxCardinal(deg) {
@@ -192,6 +179,11 @@ function wxSetWindowSummary() {
   const startLabel = document.getElementById('wxStartLabel');
   const endLabel = document.getElementById('wxEndLabel');
   const summary = document.getElementById('wxRangeSummary');
+  const race = globalThis.rioRaceWindow?.();
+  if (race) {
+    if (summary) summary.textContent = `${wxFmtHour(race.start)} to ${wxFmtHour(race.end)} · ${appTime.label()} · Race window`;
+    return;
+  }
   const hours = wxBaseHours();
   if (!hours.length) {
     if (startLabel) startLabel.textContent = '-';
@@ -205,7 +197,7 @@ function wxSetWindowSummary() {
   if (startLabel) startLabel.textContent = wxFmtHour(startHour.time_utc);
   if (endLabel) endLabel.textContent = wxFmtHour(endHour.time_utc);
   if (summary) {
-    summary.textContent = `${wxFmtHour(startHour.time_utc)} to ${wxFmtHour(endHour.time_utc)}  -  ${wxRangeState.end - wxRangeState.start + 1}h window`;
+    summary.textContent = `${wxFmtHour(startHour.time_utc)} to ${wxFmtHour(endHour.time_utc)}  -  ${wxRangeState.end - wxRangeState.start + 1}h window · ${appTime.label()}`;
   }
 }
 
@@ -230,7 +222,10 @@ function wxInitRangeControls(forceReset = false) {
   const startInput = document.getElementById('wxStartRange');
   const endInput = document.getElementById('wxEndRange');
   const hours = wxBaseHours();
-  if (!startInput || !endInput || !hours.length) {
+  const race = globalThis.rioRaceWindow?.();
+  const sliders = document.querySelector('#wxDetails .wx-slider-grid');
+  if (sliders) sliders.style.display = race ? 'none' : '';
+  if (race || !startInput || !endInput || !hours.length) {
     wxSetWindowSummary();
     return;
   }
@@ -269,6 +264,8 @@ function wxInitRangeControls(forceReset = false) {
 }
 
 function wxWindowBounds() {
+  const race = globalThis.rioRaceWindow?.();
+  if (race) return {startTime: race.start, endTime: race.end};
   const hours = wxBaseHours();
   if (!hours.length) return { startTime: null, endTime: null };
   return {
@@ -280,7 +277,12 @@ function wxWindowBounds() {
 function wxFilterHours(hours) {
   const { startTime, endTime } = wxWindowBounds();
   if (!startTime || !endTime) return hours;
-  return hours.filter(hour => hour.time_utc >= startTime && hour.time_utc <= endTime);
+  const start = appTime.parse(startTime).getTime();
+  const end = appTime.parse(endTime).getTime();
+  return hours.filter(hour => {
+    const time = appTime.parse(hour.time_utc).getTime();
+    return time >= start && time <= end;
+  });
 }
 
 function wxSelectedModels() {
@@ -1272,7 +1274,7 @@ function wxRenderWindChart(models, consensus) {
     const speeds = series.hours.map(hour => hour.ws_ms != null ? +(hour.ws_ms * MS_TO_KT).toFixed(1) : null);
     if (!speeds.some(value => value != null)) return;
     traces.push({
-      x: series.hours.map(hour => wxLocalISO(hour.time_utc)),
+      x: series.hours.map(hour => hour.time_utc),
       y: speeds,
       name: series.model_id,
       type: 'scatter',
@@ -1285,7 +1287,7 @@ function wxRenderWindChart(models, consensus) {
   const consensusWind = consensus.map(row => row.ws_kt != null ? +row.ws_kt.toFixed(1) : null);
   if (consensusWind.some(value => value != null)) {
     traces.push({
-      x: consensus.map(row => wxLocalISO(row.time_utc)),
+      x: consensus.map(row => row.time_utc),
       y: consensusWind,
       name: 'Consensus',
       type: 'scatter',
@@ -1297,7 +1299,7 @@ function wxRenderWindChart(models, consensus) {
   const consensusGust = consensus.map(row => row.gust_kt != null ? +row.gust_kt.toFixed(1) : null);
   if (consensusGust.some(value => value != null)) {
     traces.push({
-      x: consensus.map(row => wxLocalISO(row.time_utc)),
+      x: consensus.map(row => row.time_utc),
       y: consensusGust,
       name: 'Consensus gust',
       type: 'scatter',
@@ -1312,7 +1314,7 @@ function wxRenderWindChart(models, consensus) {
   }
 
   panel.style.display = '';
-  Plotly.newPlot(chartDiv, traces, {
+  appTime.plot(chartDiv, traces, {
     ...LIGHT_LAYOUT,
     height: 320,
     margin: { t: 20, b: 50, l: 55, r: 20 },
@@ -1332,7 +1334,7 @@ function wxRenderDirChart(models, consensus) {
     const dirs = series.hours.map(hour => hour.wd_deg != null ? +hour.wd_deg.toFixed(0) : null);
     if (!dirs.some(value => value != null)) return;
     traces.push({
-      x: series.hours.map(hour => wxLocalISO(hour.time_utc)),
+      x: series.hours.map(hour => hour.time_utc),
       y: dirs,
       name: series.model_id,
       type: 'scatter',
@@ -1345,7 +1347,7 @@ function wxRenderDirChart(models, consensus) {
   const consensusDir = consensus.map(row => row.wd_deg != null ? +row.wd_deg.toFixed(0) : null);
   if (consensusDir.some(value => value != null)) {
     traces.push({
-      x: consensus.map(row => wxLocalISO(row.time_utc)),
+      x: consensus.map(row => row.time_utc),
       y: consensusDir,
       name: 'Consensus',
       type: 'scatter',
@@ -1360,7 +1362,7 @@ function wxRenderDirChart(models, consensus) {
   }
 
   panel.style.display = '';
-  Plotly.newPlot(chartDiv, traces, {
+  appTime.plot(chartDiv, traces, {
     ...LIGHT_LAYOUT,
     height: 320,
     margin: { t: 20, b: 50, l: 72, r: 20 },
@@ -1389,7 +1391,7 @@ function wxRenderTempChart(models, consensus) {
     const temps = series.hours.map(hour => hour.temp_c);
     if (!temps.some(value => value != null)) return;
     traces.push({
-      x: series.hours.map(hour => wxLocalISO(hour.time_utc)),
+      x: series.hours.map(hour => hour.time_utc),
       y: temps,
       name: series.model_id,
       type: 'scatter',
@@ -1402,7 +1404,7 @@ function wxRenderTempChart(models, consensus) {
   const consensusTemps = consensus.map(row => row.temp_c != null ? +row.temp_c.toFixed(1) : null);
   if (consensusTemps.some(value => value != null)) {
     traces.push({
-      x: consensus.map(row => wxLocalISO(row.time_utc)),
+      x: consensus.map(row => row.time_utc),
       y: consensusTemps,
       name: 'Consensus',
       type: 'scatter',
@@ -1417,7 +1419,7 @@ function wxRenderTempChart(models, consensus) {
   }
 
   panel.style.display = '';
-  Plotly.newPlot(chartDiv, traces, {
+  appTime.plot(chartDiv, traces, {
     ...LIGHT_LAYOUT,
     height: 320,
     margin: { t: 20, b: 50, l: 55, r: 20 },
@@ -1438,7 +1440,7 @@ function wxRenderPrecipChart(models, consensus) {
 
   if (hasConsensus) {
     traces.push({
-      x: consensus.map(row => wxLocalISO(row.time_utc)),
+      x: consensus.map(row => row.time_utc),
       y: consensusPrecip,
       name: 'Consensus precip',
       type: 'bar',
@@ -1450,7 +1452,7 @@ function wxRenderPrecipChart(models, consensus) {
     const precip = series.hours.map(hour => hour.precip_mm != null ? +hour.precip_mm.toFixed(2) : null);
     if (!precip.some(value => value != null && value > 0)) return;
     traces.push({
-      x: series.hours.map(hour => wxLocalISO(hour.time_utc)),
+      x: series.hours.map(hour => hour.time_utc),
       y: precip,
       name: series.model_id,
       type: 'scatter',
@@ -1466,7 +1468,7 @@ function wxRenderPrecipChart(models, consensus) {
   }
 
   panel.style.display = '';
-  Plotly.newPlot(chartDiv, traces, {
+  appTime.plot(chartDiv, traces, {
     ...LIGHT_LAYOUT,
     height: 320,
     margin: { t: 20, b: 50, l: 55, r: 20 },
@@ -1521,7 +1523,11 @@ function renderWeatherTab(forceResetRange = false) {
   const consensus = wxBuildConsensus(models);
   const summary = wxBuildWeatherSummary(models, consensus);
   if (!summary) {
-    wxResetSignalPanels('Not enough forecast data in the selected window.');
+    const message = 'Not enough forecast data in the selected window.';
+    if (statusEl) statusEl.textContent = message;
+    if (reportEl) reportEl.textContent = message;
+    if (factsEl) factsEl.replaceChildren();
+    wxResetSignalPanels(message);
     wxHidePanels();
     return;
   }
@@ -1545,6 +1551,10 @@ async function wxEnsureForecastThenRender(forceReload = false) {
   }
   renderWeatherTab();
 }
+
+document.addEventListener('rio-race-window-change', () => {
+  if (document.getElementById('wxDetails')?.open && forecastData) renderWeatherTab();
+});
 
 document.querySelector('.tab[data-tab="weather"]')?.addEventListener('click', async () => {
   await wxEnsureForecastThenRender();

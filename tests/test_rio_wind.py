@@ -1,0 +1,141 @@
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import httpx
+import pytest
+
+from app.adapters import RIO_METAR_STATIONS, MetarAdapter
+from app.catalog import default_model_catalog, select_candidate_models
+from app.config import Settings
+from app.domain import ForecastValue, Observation
+from app.forecast_adapters import OpenMeteoForecastAdapter
+from app.observation_broker import ObservationBroker
+from app.repositories import InMemoryRepository
+from app.schemas import ForecastResponse
+from app.services import ValidationService, nearest_forecast
+
+
+RIO = (-22.93, -43.16)
+NOW = datetime(2026, 12, 7, 15, tzinfo=UTC)
+
+
+def test_global_rio_models_preserve_european_choices():
+    catalog = default_model_catalog()
+    for lat, lon, expected in (
+        (*RIO, {"gfs_global", "icon_global", "wrf_rio", "fuxicfd_rio", "ecmwf_global"}),
+        (52.0, 5.0, None),
+    ):
+        models, _ = select_candidate_models(
+            lat=lat, lon=lon, catalog=catalog, coverage_availability={}, missing_threshold=1.0,
+        )
+        selected = {model.model_id for model in models}
+        if expected is not None:
+            assert selected == expected
+        else:
+            assert {"harmonie_nl", "ecmwf_global"} <= selected
+            assert not {"gfs_global", "icon_global", "wrf_rio", "fuxicfd_rio"} & selected
+
+    adapter = OpenMeteoForecastAdapter(Settings())
+    assert adapter.model_param_map["gfs_global"] == "gfs_global"
+    assert adapter.model_param_map["icon_global"] == "icon_global"
+
+
+def test_rio_metar_falls_back_to_the_real_report_time_and_gust(monkeypatch):
+    real_client = httpx.Client
+
+    def upstream(request):
+        if request.url.host == "aviationweather.gov":
+            return httpx.Response(503)
+        if request.url.path.endswith("/SBRJ.TXT"):
+            return httpx.Response(200, text="2026/12/07 14:30\nSBRJ 071430Z 15012G20KT 9999 SCT023\n")
+        # A mismatched header must not make an old station report look new.
+        return httpx.Response(200, text="2026/12/07 14:00\nSBGL 071200Z 22009KT 9999 SCT023\n")
+
+    monkeypatch.setattr("app.adapters.httpx.Client", lambda **kwargs: real_client(transport=httpx.MockTransport(upstream), **kwargs))
+    repo, adapter = InMemoryRepository(), MetarAdapter(Settings())
+    stations = adapter.list_stations(repo, *RIO, 50)
+    assert {station.station_id for station in stations} == {"METAR_SBRJ", "METAR_SBGL"}
+    rows = adapter.get_obs(repo, {station.station_id for station in stations}, NOW - timedelta(hours=3), NOW)
+    assert len(rows) == 1
+    assert rows[0].station_id == "METAR_SBRJ"
+    assert rows[0].time_utc == NOW - timedelta(minutes=30)
+    assert rows[0].gust_ms == pytest.approx(20 * 0.514444)
+
+
+def test_rio_now_shares_one_station_poll_and_keeps_original_time(monkeypatch):
+    broker = ObservationBroker(InMemoryRepository(), Settings())
+    station = RIO_METAR_STATIONS[0]
+    observation_at = datetime.now(UTC) - timedelta(minutes=20)
+    fetch = Mock(return_value=[Observation(station.station_id, station.source, observation_at, 7, 120)])
+    monkeypatch.setattr(broker._metar, "get_obs", fetch)
+    first = broker.rio_now(*RIO, 20)
+    second = broker.rio_now(station.lat, station.lon, 1)
+    assert first["observation_points"] == second["observation_points"]
+    point, = first["observation_points"]
+    assert point["time_utc"] == observation_at
+    assert point["context_only"] is True
+    fetch.assert_called_once()
+
+
+def test_rio_airports_remain_visible_and_experimental_runs_never_enter_the_blend(monkeypatch):
+    monkeypatch.setattr("app.services.fetch_eps_sigma", lambda *args: {})
+    now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+    run = now - timedelta(hours=10)
+    airport = RIO_METAR_STATIONS[0]
+    repo = InMemoryRepository()
+    repo.forecasts = [
+        ForecastValue("ecmwf_global", run, now - timedelta(hours=ago), airport.lat, airport.lon, 0, -2)
+        for ago in range(4)
+    ]
+    airport_rows = [
+        Observation(airport.station_id, airport.source, now - timedelta(hours=ago), 10, 0)
+        for ago in range(4)
+    ]
+    broker = SimpleNamespace(list_stations=lambda *args: [airport],
+                             get_observations=lambda *args: (airport_rows, [airport.source]))
+    valid = now + timedelta(hours=1)
+    # The GFS source is unavailable and WRF is deliberately divergent.
+    adapter = SimpleNamespace(fetch_forecast_with_extras=lambda model, *args: [
+        ForecastValue(model.model_id, run, valid, *RIO, 0, -speed, fetched_at_utc=run)
+        for mid, speed in (("ecmwf_global", 4), ("icon_global", 6)) if model.model_id == mid
+    ])
+    archive = [
+        ForecastValue("wrf_rio", run, valid, *RIO, 0, -30, fetched_at_utc=run),
+        ForecastValue("fuxicfd_rio", run, valid, RIO[0] + .02, RIO[1], 0, -40, fetched_at_utc=run),
+    ]
+    store = SimpleNamespace(
+        save_forecasts=Mock(), save_observations=Mock(), save_forecast_observation_pairs=Mock(),
+        recent_forecast_observation_pairs=lambda *args: [],
+        load_forecasts=lambda mids, start, end, *args, **kwargs: [
+            row for row in archive if row.model_id in mids and start <= row.valid_time_utc <= end
+        ],
+    )
+    service = ValidationService(repo, broker, adapter, Settings(min_samples=2), store=store)
+    validation = service.validate_point(*RIO, 6, 50, fetch_historical_forecasts=False)
+    assert validation["stations_used"][0]["context_only"] is True
+    assert validation["observation_points"][0]["time_utc"] == now
+    assert validation["winner_model_id"] is None
+    assert all(score["n_samples"] == 0 for score in validation["models"])
+
+    result = service.forecast_point(*RIO, "", 0, validation["query_id"], 48)
+    response = ForecastResponse.model_validate(result)
+    assert response.calibration["evidence_policy"] == "rio_water_only"
+    assert response.calibration["bias_source"] == "raw"
+    assert response.blend.hours[0].ws_ms == pytest.approx(5)
+    models = {model.model_id: model for model in response.models}
+    assert set(models) == {"ecmwf_global", "icon_global", "wrf_rio"}
+    assert models["wrf_rio"].comparison_only
+    assert models["wrf_rio"].run_time_utc == run
+    assert models["wrf_rio"].fetched_at_utc == run
+
+
+def test_rio_experimental_pair_requires_collocation_and_operational_availability():
+    before = NOW - timedelta(hours=2)
+    after = NOW + timedelta(hours=1)
+    good = ForecastValue("wrf_rio", before, NOW, *RIO, 0, -3, fetched_at_utc=before)
+    late = ForecastValue("wrf_rio", before, NOW, *RIO, 0, -4, fetched_at_utc=after)
+    unknown = ForecastValue("wrf_rio", before, NOW, *RIO, 0, -5)
+    distant = ForecastValue("wrf_rio", before, NOW, RIO[0] - .02, RIO[1], 0, -6, fetched_at_utc=before)
+    assert nearest_forecast([late, unknown, distant, good], *RIO, not_after=NOW) is good
+    assert nearest_forecast([late, unknown, distant], *RIO, not_after=NOW) is None

@@ -64,6 +64,8 @@ class StationDTO(BaseModel):
     lon: float
     elevation_m: float | None = None
     included: bool = True
+    station_type: str | None = None
+    context_only: bool = False
 
 
 class ObservationPointDTO(BaseModel):
@@ -75,6 +77,8 @@ class ObservationPointDTO(BaseModel):
     ws_ms: float
     wd_deg: float
     gust_ms: float | None = None
+    station_type: str | None = None
+    context_only: bool = False
 
 
 class GribPointDTO(BaseModel):
@@ -202,6 +206,10 @@ class ForecastHour(BaseModel):
 
 class ForecastModelSeries(BaseModel):
     model_id: str
+    provider: str | None = None
+    comparison_only: bool = False
+    run_time_utc: datetime | None = None
+    fetched_at_utc: datetime | None = None
     hours: list[ForecastHour]
 
 

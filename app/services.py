@@ -20,7 +20,7 @@ from .config import Settings
 from .domain import ForecastValue, Observation, ScoreRow
 from .forecast_adapters import OpenMeteoForecastAdapter
 from .openwrf_adapter import OpenWrfAdapter as _OpenWrfAdapter, MODEL_ID as _OPENWRF_ID
-from .geo import haversine_km
+from .geo import haversine_km, in_bbox, is_rio_bay
 from .location_fingerprint import LocationFingerprintService
 from .observation_broker import ObservationBroker
 from .repositories import InMemoryRepository
@@ -32,12 +32,24 @@ logger = logging.getLogger("wind_validation")
 _ALADIN_CZ_ID = "aladin_cz"
 # On-demand models with no live server fetch: their runs arrive via the push
 # ingest endpoint and are only ever read back from the durable archive.
-_PUSH_ONLY_IDS = {"fuxicfd_palma"}
+_RIO_PUSH_MODEL_IDS = {"wrf_rio", "fuxicfd_rio"}
+_PUSH_ONLY_IDS = {"fuxicfd_palma"} | _RIO_PUSH_MODEL_IDS
 
 # After a slow/failed ALADIN download, skip the source for a while so repeat
 # validations don't burn the whole fetch budget on a crawling ČHMÚ server.
 _ALADIN_COOLDOWN_S = 600
 _aladin_down_until: float = 0.0
+_RIO_POINT_TOLERANCE_KM = 0.1
+
+
+def _station_can_verify(
+    lat: float, lon: float, station_lat: float, station_lon: float, station_type: str,
+) -> bool:
+    # Use local water measurements for the Rio race forecast. Airports and
+    # shore stations remain visible as context and in station comparisons.
+    return not is_rio_bay(lat, lon) or (
+        station_type in {"buoy", "on_water"} and haversine_km(lat, lon, station_lat, station_lon) <= 15.0
+    )
 
 
 def _fetch_aladin_cz_at_coords(
@@ -158,6 +170,14 @@ def nearest_forecast(cands: list[ForecastValue], slat: float, slon: float, not_a
             and row.fetched_at_utc <= not_after and row.run_time_utc <= not_after
             and row.fetched_at_utc <= row.valid_time_utc
         )]
+        # An experimental run's initialization describes the model, while
+        # ingest time is our evidence that the run was available operationally.
+        cands = [row for row in cands if row.model_id not in _RIO_PUSH_MODEL_IDS or (
+            row.fetched_at_utc is not None and row.fetched_at_utc <= not_after
+            and row.fetched_at_utc <= row.valid_time_utc
+        )]
+    if is_rio_bay(slat, slon):
+        cands = [row for row in cands if haversine_km(slat, slon, row.lat, row.lon) <= _RIO_POINT_TOLERANCE_KM]
     if not cands:
         return None
     # At equal grid distance select the newest run that was available before
@@ -191,7 +211,8 @@ def fetch_eps_sigma(settings: Settings, lat: float, lon: float, hours: int) -> d
     then falls back to the calibrated local scale alone."""
     params = {
         "latitude": lat, "longitude": lon,
-        "hourly": "wind_speed_10m,wind_direction_10m", "models": "icon_seamless",
+        "hourly": "wind_speed_10m,wind_direction_10m",
+        "models": "icon_global" if is_rio_bay(lat, lon) else "icon_seamless",
         "wind_speed_unit": "ms", "forecast_hours": min(max(hours, 6), 240), "timezone": "UTC",
     }
     try:
@@ -409,6 +430,8 @@ class ValidationService:
         for row in rows:
             if haversine_km(lat, lon, row["station_lat"], row["station_lon"]) > 75.0:
                 continue
+            if not _station_can_verify(lat, lon, row["station_lat"], row["station_lon"], row["station_type"]):
+                continue
             relevance = self._station_relevance(
                 lat, lon, row["station_lat"], row["station_lon"], row["station_type"],
                 row["station_source"], nearest_buoy_km,
@@ -518,8 +541,13 @@ class ValidationService:
         # once observations arrive, unlike a newly fetched historical series.
         if self.store:
             archive_ids = [m.model_id for m in candidates]
-            for fv in self.store.load_forecasts(archive_ids, forecast_start, forecast_end, lat, lon, radius_km=max(radius_km, 75.0)):
-                fc_index[(fv.model_id, fv.valid_time_utc)].append(fv)
+            # Query only collocated archive points in Rio. A dense WRF upload
+            # could otherwise crowd out the point series within the row limit.
+            locations = all_coords if is_rio_bay(lat, lon) else [(lat, lon)]
+            archive_radius = _RIO_POINT_TOLERANCE_KM if is_rio_bay(lat, lon) else max(radius_km, 75.0)
+            for slat, slon in locations:
+                for fv in self.store.load_forecasts(archive_ids, forecast_start, forecast_end, slat, slon, radius_km=archive_radius):
+                    fc_index[(fv.model_id, fv.valid_time_utc)].append(fv)
 
         # Track latest run time per model (for display)
         latest_run: dict[str, datetime] = {}
@@ -541,7 +569,7 @@ class ValidationService:
         for model in candidates:
             for obs in observations:
                 station = stations_by_id.get(obs.station_id)
-                if station is None:
+                if station is None or not _station_can_verify(lat, lon, station.lat, station.lon, station.station_type):
                     continue
 
                 rounded_time = (obs.time_utc + timedelta(minutes=30)).replace(minute=0, second=0, microsecond=0)
@@ -621,7 +649,8 @@ class ValidationService:
                 )
             )
 
-        ranked_ok = [r for r in rows if r.status == "ok" and r.vector_rmse_uv is not None]
+        operational_ids = {model.model_id for model in candidates if not model.comparison_only}
+        ranked_ok = [r for r in rows if r.model_id in operational_ids and r.status == "ok" and r.vector_rmse_uv is not None]
         ranked_ok.sort(key=lambda r: (r.vector_rmse_uv, r.rmse_ws if r.rmse_ws is not None else 999, -r.n_samples))
         winner = ranked_ok[0].model_id if ranked_ok else None
         # Inverse-MSE weights over the top models. Blending partially
@@ -652,6 +681,8 @@ class ValidationService:
                     "ws_ms": obs.ws_ms,
                     "wd_deg": obs.wd_deg,
                     "gust_ms": obs.gust_ms,
+                    "station_type": station.station_type,
+                    "context_only": not _station_can_verify(lat, lon, station.lat, station.lon, station.station_type),
                 }
             )
 
@@ -775,6 +806,8 @@ class ValidationService:
                     "lon": s.lon,
                     "elevation_m": s.elevation_m,
                     "included": True,
+                    "station_type": s.station_type,
+                    "context_only": not _station_can_verify(lat, lon, s.lat, s.lon, s.station_type),
                 }
                 for s in stations
             ],
@@ -843,6 +876,7 @@ class ValidationService:
         calibration_now = datetime.now(timezone.utc)
         end = now + timedelta(hours=hours_ahead)
         catalog = self.repo.models
+        rio_bay = is_rio_bay(lat, lon)
 
         models_series = []
         archive_fallbacks = []
@@ -854,7 +888,8 @@ class ValidationService:
         winner_model_id = context.get("winner_model_id") or ""
         if not weights:
             candidates, _ = select_candidate_models(lat=lat, lon=lon, catalog=catalog, coverage_availability={}, missing_threshold=1.0)
-            weights = {m.model_id: 1.0 / len(candidates) for m in candidates} if candidates else {}
+            operational = [model for model in candidates if not model.comparison_only]
+            weights = {m.model_id: 1.0 / len(operational) for m in operational} if operational else {}
         durable_buckets = {
             mid: _bucket_by_solar_hour(self._durable_calibration_samples(mid, lat, lon, now))
             for mid in weights
@@ -864,6 +899,9 @@ class ValidationService:
         for model in catalog:
             if model.status != "ACTIVE":
                 continue
+            if rio_bay and not in_bbox(lat, lon, model.coverage_bbox):
+                continue
+            comparison_only = getattr(model, "comparison_only", False)
             try:
                 if model.model_id in _PUSH_ONLY_IDS:
                     fvs = []  # filled from the pushed archive by the fallback below
@@ -888,7 +926,7 @@ class ValidationService:
             if not fvs and self.store:
                 # Open-Meteo point values must belong to this point, not a
                 # distant station. GRIB archives retain their existing radius.
-                archive_radius = 50.0 if model.on_demand else 0.1
+                archive_radius = 50.0 if model.on_demand and not rio_bay else _RIO_POINT_TOLERANCE_KM
                 archived = self.store.load_forecasts([model.model_id], now, end, lat, lon, radius_km=archive_radius)
                 archived = [fv for fv in archived if (
                     now <= fv.valid_time_utc <= end and fv.run_time_utc <= calibration_now
@@ -896,7 +934,7 @@ class ValidationService:
                     and haversine_km(lat, lon, fv.lat, fv.lon) <= archive_radius
                 )]
                 fvs = _freshest_archived_hours(archived, lat, lon)
-                if fvs:
+                if fvs and not comparison_only:
                     fetched_times = [fv.fetched_at_utc for fv in fvs if fv.fetched_at_utc is not None]
                     archive_fallbacks.append({
                         "model_id": model.model_id,
@@ -945,7 +983,16 @@ class ValidationService:
                         row["calibration_uncertainty_source"] = cal.get("uncertainty_source", "recent_regime")
                 hours_list.append(row)
             if hours_list:
-                models_series.append({"model_id": model.model_id, "hours": hours_list})
+                run_times = {fv.run_time_utc if fv.run_time_source == "source" else None for fv in fvs}
+                fetched_times = [fv.fetched_at_utc for fv in fvs if fv.fetched_at_utc is not None]
+                models_series.append({
+                    "model_id": model.model_id,
+                    "provider": getattr(model, "provider", None),
+                    "comparison_only": comparison_only,
+                    "run_time_utc": next(iter(run_times)) if len(run_times) == 1 else None,
+                    "fetched_at_utc": min(fetched_times) if len(fetched_times) == len(fvs) else None,
+                    "hours": hours_list,
+                })
 
         eps_by_time = fetch_eps_sigma(self.settings, lat, lon, hours_ahead) if member_hours else {}
         blend_series, calibration_summary = self._build_blend(
@@ -991,6 +1038,8 @@ class ValidationService:
             "evidence_end_utc": context.get("evidence_end_utc"),
             "drift": drift, "per_model": per_model,
         })
+        if rio_bay:
+            calibration_summary["evidence_policy"] = "rio_water_only"
         # Keep the legacy scalar response consistent with the actual first
         # blend hour (model minus corrected), never with an analysis request.
         bias_ws_ms = 0.0

@@ -1,0 +1,154 @@
+/* Venue clock and Plotly labels. Chart coordinates and source timestamps stay UTC. */
+const appTime = (() => {
+  const rioZone = 'America/Sao_Paulo';
+  const deviceZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  const listeners = new Set();
+  const formatters = new Map();
+  const plotUpdates = new WeakMap();
+  let venueZone = deviceZone;
+  let displayMode = 'location';
+
+  function parse(value) {
+    if (value == null || value === '') return new Date(NaN);
+    if (typeof value !== 'string') return new Date(value);
+    const iso = value.trim().replace(/^(\d{4}-\d{2}-\d{2}) +(?=\d{2}:)/, '$1T');
+    return new Date(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(iso) ? iso : iso + 'Z');
+  }
+
+  function isRio(location) {
+    const name = String(location?.name ?? '').trim().toLowerCase();
+    const { lat, lon } = location || {};
+    return /^ssl\s+rio\b/.test(name) ||
+      (lat != null && lon != null && lat >= -23.2 && lat <= -22.55 && lon >= -43.65 && lon <= -42.8);
+  }
+
+  function notify() {
+    listeners.forEach(listener => listener());
+  }
+
+  function setLocation(location) {
+    let nextZone = location?.time_zone || location?.timezone || (isRio(location) ? rioZone : deviceZone);
+    try {
+      new Intl.DateTimeFormat('en-GB', {timeZone: nextZone});
+    } catch (err) {
+      if (!(err instanceof RangeError)) throw err;
+      nextZone = isRio(location) ? rioZone : deviceZone;
+    }
+    if (nextZone === venueZone) return;
+    venueZone = nextZone;
+    notify();
+  }
+
+  function setMode(mode) {
+    const nextMode = mode === 'utc' ? 'utc' : 'location';
+    if (displayMode === nextMode) return;
+    displayMode = nextMode;
+    notify();
+  }
+
+  function zone() {
+    return displayMode === 'utc' ? 'UTC' : venueZone;
+  }
+
+  function label() {
+    return zone() === rioZone ? 'Rio · UTC−03:00' : zone();
+  }
+
+  function format(value, options = {day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit'}) {
+    const date = parse(value);
+    if (!Number.isFinite(date.getTime())) return 'unknown time';
+    return formatter(options).format(date);
+  }
+
+  function formatter(options) {
+    const timeZone = zone();
+    const key = JSON.stringify([timeZone, options]);
+    if (!formatters.has(key)) {
+      formatters.set(key, new Intl.DateTimeFormat('en-GB', {
+        ...options, timeZone, hourCycle: 'h23',
+      }));
+    }
+    return formatters.get(key);
+  }
+
+  function plotTicks(times, range) {
+    const values = range ? range.map(value => parse(value).getTime()) : times;
+    if (!values.length || !values.every(Number.isFinite)) return {};
+    const first = Math.min(...values);
+    const last = Math.max(...values);
+    const minutes = (last - first) / 60000;
+    const intervals = [1, 5, 15, 30, 60, 120, 180, 240, 360, 720, 1440, 2880, 10080];
+    const step = (intervals.find(interval => interval >= minutes / 8) || Math.ceil(minutes / 8)) * 60000;
+    const tickvals = [];
+    for (let time = Math.ceil(first / step) * step; time <= last; time += step) tickvals.push(time);
+    if (!tickvals.length) tickvals.push(first);
+    return {
+      tickmode: 'array',
+      tickvals,
+      ticktext: tickvals.map(time => `${format(time, {day: '2-digit', month: 'short'})}<br>${format(time, {hour: '2-digit', minute: '2-digit'})}`),
+    };
+  }
+
+  function plot(target, traces, layout, options) {
+    const graph = typeof target === 'string' ? document.getElementById(target) : target;
+    const dates = [];
+    const localized = traces.map(trace => {
+      if (!Array.isArray(trace.x)) return trace;
+      const x = trace.x.map(value => {
+        const ms = parse(value).getTime();
+        if (!Number.isFinite(ms)) return null;
+        dates.push(ms);
+        return ms;
+      });
+      if (!['scatter', 'bar'].includes(trace.type) || ['skip', 'none'].includes(trace.hoverinfo)) return {...trace, x};
+      const hovertext = x.map(time => time == null ? '' : format(time, {day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', timeZoneName: 'shortOffset'}));
+      const template = trace.hovertemplate || '%{y}<extra>%{fullData.name}</extra>';
+      return {...trace, x, hovertext, hovertemplate: `%{hovertext}<br>${template}`};
+    });
+    const axis = layout.xaxis || {};
+    const race = graph?.id && /^fc(?:Best|Ensemble|IconEps|Temp|Precip|Gradient)/.test(graph.id)
+      ? globalThis.rioRaceWindow?.() : null;
+    const start = race ? parse(race.start).getTime() : NaN;
+    const end = race ? parse(race.end).getTime() : NaN;
+    const showRace = dates.length && Math.min(...dates) <= end && Math.max(...dates) >= start;
+    const shapes = showRace ? [...(layout.shapes || []), {
+      type: 'rect', xref: 'x', yref: 'paper',
+      x0: Math.max(start, Math.min(...dates)), x1: Math.min(end, Math.max(...dates)),
+      y0: 0, y1: 1, line: {width: 0}, fillcolor: 'rgba(8,145,178,0.10)', layer: 'below',
+    }] : layout.shapes;
+    const xaxis = {
+      ...axis, type: 'date',
+      title: {...axis.title, text: `Time (${label()})`},
+      hoverformat: '%d %b %H:%M UTC',
+      ...plotTicks(dates, axis.range),
+    };
+    const update = event => {
+      const range = event['xaxis.range'] ||
+        (event['xaxis.range[0]'] != null ? [event['xaxis.range[0]'], event['xaxis.range[1]']] : null);
+      if (range || event['xaxis.autorange']) {
+        const ticks = plotTicks(dates, range);
+        if (ticks.tickvals) Plotly.relayout(graph, {'xaxis.tickvals': ticks.tickvals, 'xaxis.ticktext': ticks.ticktext});
+      }
+    };
+    const previous = plotUpdates.get(graph);
+    if (previous) graph.removeListener?.('plotly_relayout', previous);
+    plotUpdates.set(graph, update);
+    const drawing = Plotly.newPlot(graph, localized, {...layout, shapes, xaxis}, options);
+    drawing.then(() => {
+      if (plotUpdates.get(graph) === update) graph.on('plotly_relayout', update);
+    });
+    return drawing;
+  }
+
+  return {
+    parse, isRio, setLocation, setMode, zone, label, format, plot,
+    mode: () => displayMode,
+    locationZone: () => venueZone,
+    onChange(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+})();
+
+globalThis.appTime = appTime;

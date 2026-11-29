@@ -1,15 +1,8 @@
 /* forecast.js  -  Forecast tab: Windy iframe + Plotly charts + hourly table */
 
 const MS_TO_KT = 1.94384;
-const LOCAL_TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone || 'local time';
-const LOCAL_TIME_FORMATTER = new Intl.DateTimeFormat(undefined, {
-  day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false,
-});
-
 function fcLocalTime(iso) {
-  const date = new Date(iso);
-  if (!iso || !Number.isFinite(date.getTime())) return 'unknown time';
-  return LOCAL_TIME_FORMATTER.format(date);
+  return appTime.format(iso);
 }
 
 // â”€â”€ Masthead height scaling â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -46,7 +39,7 @@ const LIGHT_LAYOUT = {
 
 const LIGHT_XAXIS = {
   gridcolor: '#e2e8f0', tickfont: { color: '#64748b' }, type: 'date',
-  title: { text: `Local time (${LOCAL_TIME_ZONE})`, font: { size: 10 } },
+  title: { font: { size: 10 } },
 };
 const LIGHT_YAXIS = (title) => ({ title, gridcolor: '#e2e8f0', tickfont: { color: '#64748b' }, rangemode: 'tozero' });
 
@@ -216,8 +209,8 @@ function computeEnsembleStats(selectedSeries) {
 // â”€â”€ Value labels every 3h â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 function every3hText(times, vals, fmt = v => String(v)) {
   return vals.map((v, i) => {
-    const t = new Date(times[i]);
-    return (t.getHours() % 3 === 0 && v != null) ? fmt(v) : '';
+    const hour = Number(appTime.format(times[i], {hour: '2-digit'}));
+    return (hour % 3 === 0 && v != null) ? fmt(v) : '';
   });
 }
 
@@ -631,7 +624,7 @@ function renderModelAdjustments() {
   scroll.className = 'fc-adjustments-scroll';
   const table = document.createElement('table');
   table.className = 'fc-table fc-adjustments-data';
-  table.innerHTML = `<thead><tr><th>Local time</th><th>Blend Δ</th>${ids.map(id => `<th>${fcEscape(id)} Δ</th>`).join('')}</tr></thead>`;
+  table.innerHTML = `<thead><tr><th>Time (${appTime.label()})</th><th>Blend Δ</th>${ids.map(id => `<th>${fcEscape(id)} Δ</th>`).join('')}</tr></thead>`;
   const body = document.createElement('tbody');
 
   series.hours.forEach(blendHour => {
@@ -685,7 +678,7 @@ function renderHistoricalErrorProfile() {
     margin: { l: 48, r: 15, t: 55, b: 65 },
     title: { text: 'Uncertainty along and across the wind', x: 0, xanchor: 'left', font: { size: 12 } },
     paper_bgcolor: 'white', plot_bgcolor: 'white',
-    xaxis: { title: { text: `Forecast time (${LOCAL_TIME_ZONE})`, font: { size: 10 } }, tickformat: '%d %b<br>%H:%M', showgrid: false },
+    xaxis: { title: { font: { size: 10 } }, showgrid: false },
     yaxis: { title: { text: 'σ residual (kt)', font: { size: 10 } }, rangemode: 'tozero', gridcolor: '#e2e8f0' },
     legend: { orientation: 'h', y: -0.4, x: 0, font: { size: 10 } },
     hovermode: 'x unified',
@@ -956,7 +949,7 @@ function renderForecastTable() {
   scrollWrap.className = 'fc-table-scroll';
 
   const hasPrecip = winner.hours.some(h => h.precip_mm != null);
-  let colHtml = '<th>Local time</th><th>TWS p10–p90 (kt)</th>';
+  let colHtml = `<th>Time (${appTime.label()})</th><th>TWS p10–p90 (kt)</th>`;
   colHtml += '<th>Gust max (kt)</th><th>TWD p10–p90 ( deg)</th><th>Temp ( degC)</th>';
   if (hasPrecip) colHtml += '<th>Rain</th>';
   colHtml += '<th class="note-col">Notes</th>';
@@ -1021,6 +1014,8 @@ function resetForecastLocation() {
   document.getElementById('fcExtrasStatus').textContent = '';
   document.getElementById('fcGradientPanel').style.display = 'none';
   document.getElementById('fcIconEpsRow').style.display = 'none';
+  globalThis.renderRioForecast?.(null);
+  if (typeof bfClearArchivedRange === 'function') bfClearArchivedRange();
   renderNowStations(null); renderForecastChanges(); renderAllCharts();
   if (typeof renderBriefingTab === 'function' && document.getElementById('tab-briefing').classList.contains('active')) renderBriefingTab();
 }
@@ -1035,6 +1030,8 @@ function fcArchiveNote(data) {
 function renderPreparedForecast(data, validation = null, comparison = null) {
   validation = validation || (data.observation_points ? {observation_points: data.observation_points, stations_used: data.stations_used || [], station_series: data.station_series || []} : _forecastValidation);
   forecastData = data;
+  if (typeof bfClearArchivedRange === 'function') bfClearArchivedRange();
+  globalThis.renderRioForecast?.(data);
   if (selectedLocationRecord?.monitoring_enabled && data.hours_ahead) document.getElementById('fcHoursAhead').value = data.hours_ahead;
   _forecastValidation = validation; _forecastComparison = comparison;
   _winnerModelId = data.winner_model_id || validation?.winner_model_id || '';
@@ -1058,18 +1055,28 @@ function renderNowStations(validation) {
   const container = document.getElementById('fcNowStations');
   container.replaceChildren();
   const latest = new Map();
-  for (const point of validation?.observation_points || []) {
+  const rioPoints = typeof currentRioObservationPoints === 'function' ? currentRioObservationPoints() : [];
+  for (const point of [...rioPoints, ...(validation?.observation_points || [])]) {
     const old = latest.get(point.station_id);
     if (!old || new Date(point.time_utc) > new Date(old.time_utc)) latest.set(point.station_id, point);
   }
   const points = [...latest.values()].sort((a, b) => new Date(b.time_utc) - new Date(a.time_utc)).slice(0, 6);
   if (!points.length) { const p = document.createElement('p'); p.className = 'fc-empty'; p.textContent = 'No recent station observations available for this location.'; container.append(p); return; }
   points.forEach(point => {
-    const station = (validation.stations_used || []).find(s => s.station_id === point.station_id);
-    const item = document.createElement('button'); item.type = 'button'; item.className = 'fc-now-station';
-    item.addEventListener('click', () => openForecastStation(point.station_id));
-    item.setAttribute('aria-label', `View observed and forecast wind at ${station?.name || point.station_id}`);
-    const name = document.createElement('span'); name.className = 'fc-now-name'; name.textContent = station?.name || point.station_id;
+    const station = (validation?.stations_used || []).find(s => s.station_id === point.station_id);
+    const rioAirportName = typeof rioPointSelected === 'function' && rioPointSelected()
+      ? { METAR_SBRJ: 'Santos Dumont', METAR_SBGL: 'Galeão' }[point.station_id] : '';
+    const coastal = point.context_only || station?.context_only || !!rioAirportName;
+    const stationName = station?.name || rioAirportName || point.station_id;
+    const hasSeries = !coastal || (validation?.station_series || []).some(s => s.station_id === point.station_id);
+    const item = document.createElement(hasSeries ? 'button' : 'div');
+    item.className = `fc-now-station${hasSeries ? '' : ' fc-now-reference'}`;
+    if (hasSeries) {
+      item.type = 'button';
+      item.addEventListener('click', () => openForecastStation(point.station_id));
+      item.setAttribute('aria-label', `View observed and forecast wind at ${stationName}`);
+    }
+    const name = document.createElement('span'); name.className = 'fc-now-name'; name.textContent = stationName;
     const wind = document.createElement('span'); wind.className = 'fc-now-wind';
     wind.textContent = Number.isFinite(point.ws_ms) ? `${(point.ws_ms * MS_TO_KT).toFixed(1)} kt` : '—';
     const dir = document.createElement('span'); dir.textContent = Number.isFinite(point.wd_deg) ? `${Math.round(point.wd_deg)}°` : '—'; wind.append(dir);
@@ -1078,8 +1085,11 @@ function renderNowStations(validation) {
     }
     const age = document.createElement('span'); age.className = 'fc-now-age'; age.textContent = `${point.source || 'Station'} · ${fcAge(point.time_utc)}`;
     age.title = fcLocalTime(point.time_utc);
-    if (Date.now() - new Date(point.time_utc).getTime() > 3 * 3600000) age.classList.add('is-stale');
-    const hint = document.createElement('span'); hint.className = 'fc-now-hint'; hint.textContent = 'Observed vs forecast ↗';
+    if (Date.now() - new Date(point.time_utc).getTime() > (coastal ? 90 : 180) * 60000) {
+      age.classList.add('is-stale'); age.textContent += ' · stale';
+    }
+    const hint = document.createElement('span'); hint.className = 'fc-now-hint';
+    hint.textContent = coastal ? `Airport reference${hasSeries ? ' · observed vs forecast ↗' : ''}` : 'Observed vs forecast ↗';
     item.append(name, wind, age, hint); container.append(item);
   });
   appendObservationCredits(container, [...latest.values()]);
@@ -1092,6 +1102,7 @@ function renderBiasSummary() {
   const cal = forecastData?.calibration || {};
   const drift = cal.drift || {};
   let summary = forecastData ? `Bias: ${fcBiasSource(cal)}.` : 'Current correction is assessed separately from the analysis history.';
+  if (cal.evidence_policy === 'rio_water_only' && cal.bias_source === 'raw') summary += ' Bay correction requires recent, representative on-water measurements.';
   if (cal.latest_observation_utc) summary += ` Latest observation ${fcAge(cal.latest_observation_utc)}.`;
   if (Number.isFinite(drift.delta_speed_ms)) {
     summary += ` Recent bias change: ${fcSigned(drift.delta_speed_ms * MS_TO_KT)} kt`;
@@ -1131,12 +1142,23 @@ function renderForecastChanges() {
   table.append(body); const wrap = document.createElement('div'); wrap.className = 'fc-comparison-scroll'; wrap.append(table); container.append(wrap);
 
 }
+function fcRefreshTimeLabels() {
+  if (!forecastData) return;
+  renderNowStations(_forecastValidation);
+  renderForecastChanges();
+  renderAllCharts();
+  renderBiasSummary();
+  if (document.getElementById('wxDetails').open && typeof renderWeatherTab === 'function') renderWeatherTab();
+  resizeForecastCharts();
+}
+
 function resizeForecastCharts() {
   requestAnimationFrame(() => {
     document.querySelectorAll('.tab-panel.active .js-plotly-plot').forEach(el => { if (el.offsetWidth && el.offsetHeight) Plotly.Plots.resize(el); });
   });
 }
 document.getElementById('wxDetails').addEventListener('toggle', e => { if (e.target.open && forecastData && typeof renderWeatherTab === 'function') { renderWeatherTab(); resizeForecastCharts(); } });
+document.addEventListener('rio-race-window-change', () => { if (forecastData) renderAllCharts(); });
 document.getElementById('fcLoadExtras').addEventListener('click', async () => {
   if (!forecastData) return;
   const button = document.getElementById('fcLoadExtras'); button.disabled = true;
@@ -1158,18 +1180,13 @@ window.addEventListener('resize', () => {
 new ResizeObserver(resizeForecastCharts).observe(document.querySelector('.app-main'));
 
 
-// Plotly treats ISO date coordinates as wall-clock values. Shift once at the
-// rendering boundary; API timestamps, comparisons and range filtering stay UTC.
 function fcPlotTime(iso) {
-  if (iso == null) return null;
-  const date = new Date(iso);
-  if (!Number.isFinite(date.getTime())) return iso;
-  const pad = value => String(value).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+  const time = appTime.parse(iso).getTime();
+  return Number.isFinite(time) ? time : null;
 }
 function fcPlotTraces(traces, layout) {
   return traces.map(original => {
-    const trace = {...original, x: (original.x || []).map(fcPlotTime)};
+    const trace = {...original};
     const axis = layout['yaxis' + ((original.yaxis || 'y').slice(1))] || {};
     const direction = axis.range?.[0] === 0 && axis.range?.[1] === 360;
     if (!direction || !original.mode?.includes('lines') || !original.y?.length) return trace;
@@ -1186,5 +1203,5 @@ function fcPlotTraces(traces, layout) {
   });
 }
 function fcLocalPlot(target, traces, layout, options) {
-  return Plotly.newPlot(target, fcPlotTraces(traces, layout), layout, options);
+  return appTime.plot(target, fcPlotTraces(traces, layout), layout, options);
 }

@@ -6,7 +6,11 @@
  */
 
 // â”€â”€ Time formatting (local time) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-const BF_MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+let bfArchivedRange = null;
+
+function bfClearArchivedRange() {
+  bfArchivedRange = null;
+}
 
 function bfParseUtc(isoStr) {
   // Saved snapshots include +00:00; appending Z makes those dates invalid.
@@ -15,16 +19,7 @@ function bfParseUtc(isoStr) {
 }
 
 function bfFmt(isoStr) {
-  const d = bfParseUtc(isoStr);
-  return `${String(d.getDate()).padStart(2,'0')} ${BF_MONTHS[d.getMonth()]} ${String(d.getHours()).padStart(2,'0')}`;
-}
-
-// Shift a UTC ISO string to a local-time ISO string so Plotly shows local time
-function bfLocalISO(isoStr) {
-  const d = bfParseUtc(isoStr);
-  // Build YYYY-MM-DDTHH:MM using local date parts
-  const pad = n => String(n).padStart(2,'0');
-  return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return appTime.format(isoStr);
 }
 
 // â”€â”€ Range selects â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -49,6 +44,9 @@ function bfInitRange() {
 }
 
 function bfGetRangeTimes() {
+  if (typeof bfArchivedRange !== 'undefined' && bfArchivedRange) return bfArchivedRange;
+  const race = typeof rioRaceWindow === 'function' ? rioRaceWindow() : null;
+  if (race) return { startTime: race.start, endTime: race.end };
   const hours = forecastData?.models?.[0]?.hours ?? [];
   const si = parseInt(document.getElementById('bfRangeStart').value, 10) || 0;
   const parsedEnd = parseInt(document.getElementById('bfRangeEnd').value, 10);
@@ -177,8 +175,9 @@ function renderBriefingBestChart() {
   if (titleEl) titleEl.textContent = calibrated ? `${bfBestLabel()}  -  calibrated p10-p90` : winner.model_id;
 
   const fh      = bfFilterHours(winner.hours);
+  if (!fh.length) { panel.style.display = 'none'; return; }
   const kt      = (h, k) => h[k] != null ? +(h[k] * MS_TO_KT).toFixed(1) : null;
-  const times   = fh.map(h => bfLocalISO(h.time_utc));
+  const times   = fh.map(h => h.time_utc);
   const ws_kt   = calibrated ? fh.map(h => kt(h, 'corrected_ws_ms') ?? kt(h, 'ws_ms')) : fh.map(h => kt(h, 'ws_ms'));
   const p10_kt  = calibrated ? fh.map(h => kt(h, 'ws_p10_ms')) : fh.map(() => null);
   const p90_kt  = calibrated ? fh.map(h => kt(h, 'ws_p90_ms')) : fh.map(() => null);
@@ -227,7 +226,7 @@ function renderBriefingBestChart() {
     yaxis: 'y2',
   });
 
-  Plotly.newPlot(chartDiv, traces, {
+  appTime.plot(chartDiv, traces, {
     ...LIGHT_LAYOUT,
     height: 370,
     margin: { t: 50, b: 50, l: 55, r: 65 },
@@ -272,7 +271,7 @@ function renderBriefingEnsembleCharts(force) {
     const traces = [];
     filteredSelected.forEach(series => {
       const color = modelColor(series.model_id);
-      const times = series.hours.map(h => bfLocalISO(h.time_utc));
+      const times = series.hours.map(h => h.time_utc);
       const ws_kt = series.hours.map(h => h.ws_ms != null ? +(h.ws_ms * MS_TO_KT).toFixed(1) : null);
       const isWinner = series.model_id === winner_model_id;
       traces.push({
@@ -284,13 +283,13 @@ function renderBriefingEnsembleCharts(force) {
       });
     });
     const stats = computeEnsembleStats(filteredSelected);
-    const statTimes = stats.times.map(bfLocalISO);
+    const statTimes = stats.times;
     const upper = stats.means.map((m, i) => +(m + stats.stds[i]).toFixed(2));
     const lower = stats.means.map((m, i) => +(m - stats.stds[i]).toFixed(2));
     traces.push({ x: statTimes, y: upper, type: 'scatter', mode: 'lines', line: { width: 0 }, showlegend: false, hoverinfo: 'skip' });
     traces.push({ x: statTimes, y: lower, name: '+/-1 sigma', type: 'scatter', mode: 'lines', fill: 'tonexty', fillcolor: 'rgba(20,184,166,0.18)', line: { width: 0 }, hoverinfo: 'skip' });
     traces.push({ x: statTimes, y: stats.means, name: 'Ensemble mean', type: 'scatter', mode: 'lines', line: { color: '#000', width: 2, dash: 'dash' } });
-    Plotly.newPlot(twsDiv, traces, {
+    appTime.plot(twsDiv, traces, {
       ...LIGHT_LAYOUT,
       height: 370,
       margin: { t: 50, b: 50, l: 55, r: 20 },
@@ -307,7 +306,7 @@ function renderBriefingEnsembleCharts(force) {
     const allWd = [];
     filteredSelected.forEach(series => {
       const color = modelColor(series.model_id);
-      const times = series.hours.map(h => bfLocalISO(h.time_utc));
+      const times = series.hours.map(h => h.time_utc);
       const wd    = series.hours.map(h => h.wd_deg != null ? +h.wd_deg.toFixed(0) : null);
       wd.forEach(v => { if (v != null) allWd.push(v); });
       const isWinner = series.model_id === winner_model_id;
@@ -336,7 +335,7 @@ function renderBriefingEnsembleCharts(force) {
     else if (yRange <= 270) dtick = 45;
     else                    dtick = 90;
 
-    Plotly.newPlot(twdDiv, traces, {
+    appTime.plot(twdDiv, traces, {
       ...LIGHT_LAYOUT,
       height: 370,
       margin: { t: 20, b: 50, l: 70, r: 20 },
@@ -389,6 +388,7 @@ function renderBriefingWindTable() {
     const precip  = hour.precip_mm != null ? hour.precip_mm.toFixed(2) : ' - ';
 
     const tr = document.createElement('tr');
+    tr.dataset.timeUtc = hour.time_utc;
     let cells = `<td class="bfc-time fc-time">${bfFmt(hour.time_utc)}</td>`;
     cells += `<td class="bfc-num fc-num" style="background:${tws_kt  != null ? windSpeedColor(+tws_kt)  : ''}">${twsCell}</td>`;
     cells += `<td class="bfc-num fc-num" style="background:${gust_kt != null ? windSpeedColor(+gust_kt) : ''}">${gust_kt ?? ' - '}</td>`;
@@ -413,57 +413,141 @@ function renderBriefingWindTable() {
 }
 
 // â”€â”€ Ocean current chart â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-let _bfCurrentData = null;   // cached fetch result { lat, lon, hours }
+let _bfCurrentData = null;
+
+function bfCurrentQuery() {
+  const pos = currentLatLon();
+  if (!pos) return '';
+  const hours = Math.min(120, Number(document.getElementById('fcHoursAhead')?.value) || 48);
+  const params = new URLSearchParams({lat: pos.lat, lon: pos.lon, hours});
+  if (bfRegionIsRio()) {
+    const { startTime, endTime } = bfGetRangeTimes();
+    if (startTime && endTime && Date.parse(startTime) < Date.parse(endTime)) {
+      const start = Date.parse(startTime);
+      const end = Math.min(Date.parse(endTime), start + 108 * 3600000);
+      params.set('start_utc', new Date(start - 6 * 3600000).toISOString());
+      params.set('end_utc', new Date(end + 6 * 3600000).toISOString());
+    }
+  }
+  return params.toString();
+}
+
+async function bfGetCurrentData(query = bfCurrentQuery()) {
+  if (!query) return null;
+  if (_bfCurrentData?.query === query && Date.now() - _bfCurrentData.checkedAt < 15 * 60000) return _bfCurrentData.payload;
+  const response = await fetch(`/api/ocean-current?${query}`);
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const payload = await response.json();
+  if (query !== bfCurrentQuery()) return null;
+  _bfCurrentData = {query, payload, checkedAt: Date.now()};
+  return payload;
+}
 
 async function bfFetchAndRenderCurrent() {
-  const panel    = document.getElementById('bfCurrentPanel');
-  const chartDiv = document.getElementById('bfCurrentChart');
-  const metaEl   = document.getElementById('bfCurrentMeta');
-  if (!panel || !chartDiv) return;
-
-  if (!document.getElementById('bfIncludeCurrent')?.checked) {
+  const panel = document.getElementById('bfCurrentPanel');
+  const meta = document.getElementById('bfCurrentMeta');
+  const query = bfCurrentQuery();
+  const rio = bfRegionIsRio();
+  if (!panel) return;
+  if (!query || (!rio && !document.getElementById('bfIncludeCurrent')?.checked)) {
     panel.style.display = 'none';
     return;
   }
-
-  const pos = currentLatLon();
-  if (!pos) { panel.style.display = 'none'; return; }
-
-  const hours = parseInt(document.getElementById('fcHoursAhead')?.value || '48', 10);
-
-  // Re-use cached data if location/hours unchanged
-  if (
-    _bfCurrentData &&
-    _bfCurrentData.lat === pos.lat &&
-    _bfCurrentData.lon === pos.lon &&
-    _bfCurrentData.hours === hours
-  ) {
-    _bfRenderCurrentChart(_bfCurrentData.payload);
-    return;
-  }
-
-  if (metaEl) metaEl.textContent = '— loading…';
   panel.style.display = '';
+  document.getElementById('bfCurrentHeading').textContent = rio ? '5 · Ilha Fiscal tide' : '5 · Ocean Current';
+  if (_bfCurrentData?.query !== query) {
+    const chart = document.getElementById('bfCurrentChart');
+    if (chart.data) Plotly.purge(chart);
+    chart.replaceChildren();
+    document.getElementById('bfCurrentLinks')?.replaceChildren();
+  }
+  if (meta) meta.textContent = '· loading…';
 
   try {
-    const url = `/api/ocean-current?lat=${pos.lat}&lon=${pos.lon}&hours=${hours}`;
-    const resp = await fetch(url);
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    const payload = await resp.json();
-    _bfCurrentData = { lat: pos.lat, lon: pos.lon, hours, payload };
-    _bfRenderCurrentChart(payload);
-    const srcTxt = payload.source ? `  ·  ${payload.source}` : '';
-    if (metaEl) metaEl.textContent = `— ${pos.lat.toFixed(3)}N ${pos.lon.toFixed(3)}E${srcTxt}`;
-  } catch (err) {
-    if (metaEl) metaEl.textContent = `— unavailable (${err.message})`;
-    panel.style.display = 'none';
+    const payload = await bfGetCurrentData(query);
+    if (payload) _bfRenderCurrentChart(payload);
+  } catch (_) {
+    if (query !== bfCurrentQuery()) return;
+    if (rio) _bfRenderCurrentChart({region: 'rio'});
+    else panel.style.display = 'none';
   }
+}
+
+function bfTideWindowEvents(payload) {
+  const events = payload?.tide_extremes ?? [];
+  const { startTime, endTime } = bfGetRangeTimes();
+  if (!startTime || !endTime) return events.slice(0, 6);
+  const start = Date.parse(startTime), end = Date.parse(endTime);
+  const before = events.filter(event => Date.parse(event.time_utc) < start).at(-1);
+  const inside = events.filter(event => Date.parse(event.time_utc) >= start && Date.parse(event.time_utc) <= end);
+  const after = events.find(event => Date.parse(event.time_utc) > end);
+  return [before, ...inside, after].filter(Boolean).slice(0, 12);
+}
+
+function bfRioCurrentLinks(payload) {
+  return [
+    ['Ilha Fiscal tide table', payload.tide_source_url || payload.source_url || 'https://www.marinha.mil.br/chm/tabuas-de-mare-6'],
+    ['Guanabara Bay current forecast', payload.current?.source_url || 'https://pam.marinha.mil.br/bg.html'],
+  ];
+}
+
+function bfRenderRioTide(payload, chartDiv) {
+  const links = document.getElementById('bfCurrentLinks');
+  links?.replaceChildren();
+  for (const [name, url] of bfRioCurrentLinks(payload)) {
+    const link = document.createElement('a');
+    link.href = bfSourceUrl(url);
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.textContent = `${name} ↗`;
+    links?.append(link);
+  }
+  const events = bfTideWindowEvents(payload);
+  if (chartDiv.data) Plotly.purge(chartDiv);
+  chartDiv.replaceChildren();
+  if (!events.length) {
+    const empty = document.createElement('p');
+    empty.className = 'fc-empty';
+    empty.textContent = 'No stored high/low water predictions for this window.';
+    chartDiv.append(empty);
+    return;
+  }
+  const { startTime, endTime } = bfGetRangeTimes();
+  const shapes = startTime && endTime ? [{
+    type: 'rect', xref: 'x', yref: 'paper', x0: Date.parse(startTime), x1: Date.parse(endTime),
+    y0: 0, y1: 1, line: {width: 0}, fillcolor: 'rgba(8,145,178,0.10)', layer: 'below',
+  }] : [];
+  appTime.plot(chartDiv, [{
+    type: 'scatter', mode: 'markers+text', name: 'Predicted tide',
+    x: events.map(event => event.time_utc),
+    y: events.map(event => event.height_m),
+    text: events.map(event => `${event.type === 'high' ? 'HW' : 'LW'} ${appTime.format(event.time_utc, {hour: '2-digit', minute: '2-digit'})}`),
+    textposition: 'top center',
+    marker: {size: 8, color: events.map(event => event.type === 'high' ? '#0369a1' : '#0f766e')},
+    hovertemplate: '%{text} · %{y:.2f} m<extra>Ilha Fiscal</extra>',
+  }], {
+    ...LIGHT_LAYOUT, height: 240, shapes,
+    margin: {t: 24, b: 55, l: 55, r: 20},
+    xaxis: {...LIGHT_XAXIS},
+    yaxis: {...LIGHT_YAXIS('m above chart datum'), rangemode: 'tozero'},
+  }, {responsive: true, displayModeBar: false});
 }
 
 function _bfRenderCurrentChart(payload) {
   const panel   = document.getElementById('bfCurrentPanel');
   const chartDiv= document.getElementById('bfCurrentChart');
   if (!panel || !chartDiv) return;
+  const heading = document.getElementById('bfCurrentHeading');
+  const meta = document.getElementById('bfCurrentMeta');
+  const rio = payload.region === 'rio';
+  if (heading) heading.textContent = rio ? '5 · Ilha Fiscal tide' : '5 · Ocean Current';
+  if (meta) meta.textContent = payload.source ? `· ${payload.source}` : '';
+  if (rio) {
+    panel.style.display = '';
+    bfRenderRioTide(payload, chartDiv);
+    return;
+  }
+  document.getElementById('bfCurrentLinks')?.replaceChildren();
 
   const { startTime, endTime } = bfGetRangeTimes();
   const allHours = payload.hours ?? [];
@@ -475,7 +559,7 @@ function _bfRenderCurrentChart(payload) {
   if (!fh.length) { panel.style.display = 'none'; return; }
   panel.style.display = '';
 
-  const times  = fh.map(h => bfLocalISO(h.time_utc));
+  const times  = fh.map(h => h.time_utc);
   const speeds = fh.map(h => h.speed_kt);
   const dirs   = fh.map(h => h.direction_deg);
 
@@ -508,7 +592,7 @@ function _bfRenderCurrentChart(payload) {
     },
   ];
 
-  Plotly.newPlot(chartDiv, traces, {
+  appTime.plot(chartDiv, traces, {
     ...LIGHT_LAYOUT,
     height: 300,
     margin: { t: 50, b: 50, l: 55, r: 60 },
@@ -546,27 +630,81 @@ async function bfFetchExtras() {
   }
 }
 
-// ── 1 · Met Office pressure charts ──────────────────────────────────────────────
-let _bfPressure = null;   // [{ step_h, url, valid_utc }]
+// ── 1 · Regional pressure charts ────────────────────────────────────────────────
+let _bfPressure = null;
+let _bfPressureRequest = 0;
+
+function bfPressureKey() {
+  const pos = currentLatLon();
+  return pos ? `${pos.lat.toFixed(4)},${pos.lon.toFixed(4)}` : '';
+}
+
+function bfRegionIsRio() {
+  const pos = currentLatLon();
+  return !!pos && appTime.isRio(pos);
+}
+
+function bfPressurePayload() {
+  return _bfPressure?.key === bfPressureKey() ? _bfPressure.payload : null;
+}
 
 async function bfFetchPressureCharts() {
-  if (_bfPressure) return _bfPressure;
+  const pos = currentLatLon();
+  const key = bfPressureKey();
+  if (!key) return null;
+  if (_bfPressure?.key === key && Date.now() - _bfPressure.checkedAt < 5 * 60000) return _bfPressure.payload;
+  const request = ++_bfPressureRequest;
   try {
-    const resp = await fetch('/api/pressure-charts');
+    const params = new URLSearchParams({lat: pos.lat, lon: pos.lon});
+    const resp = await fetch(`/api/pressure-charts?${params}`);
     if (!resp.ok) return null;
-    _bfPressure = (await resp.json()).charts;
-    return _bfPressure;
+    const payload = await resp.json();
+    if (request !== _bfPressureRequest || key !== bfPressureKey()) return null;
+    _bfPressure = { key, payload, checkedAt: Date.now() };
+    return payload;
   } catch {
     return null;
   }
 }
 
 function bfVisiblePressureCharts() {
-  if (!_bfPressure?.length) return [];
-  // Analysis + next-day evolution: enough synoptic context without a map wall.
-  const analysis = _bfPressure.find(c => c.step_h === 0) || _bfPressure[0];
-  const nextDay = _bfPressure.find(c => c.step_h === 24) || _bfPressure.find(c => c.step_h > 12);
+  const charts = bfPressurePayload()?.charts || [];
+  if (!charts.length) return [];
+  const analysis = charts.find(c => c.kind === 'analysis' || c.step_h === 0) || charts[0];
+  const forecasts = charts.filter(c => c.kind === 'forecast' || c.step_h > 0);
+  const { startTime, endTime } = bfGetRangeTimes();
+  const midpoint = bfRegionIsRio() && startTime && endTime
+    ? (Date.parse(startTime) + Date.parse(endTime)) / 2 : null;
+  const nextDay = midpoint == null
+    ? forecasts.find(c => c.step_h === 24) || forecasts.find(c => c.step_h > 12)
+    : forecasts.sort((a, b) => Math.abs(Date.parse(a.valid_utc) - midpoint) - Math.abs(Date.parse(b.valid_utc) - midpoint))[0];
   return [...new Map([analysis, nextDay].filter(Boolean).map(c => [c.step_h, c])).values()];
+}
+
+function bfSourceUrl(input) {
+  if (typeof input !== 'string' || !input.trim()) return '';
+  try {
+    const url = new URL(input, window.location.origin);
+    return url.protocol === 'https:' || url.origin === window.location.origin ? url.href : '';
+  } catch {
+    return '';
+  }
+}
+
+function bfPressureCaption(chart) {
+  const product = chart.kind === 'analysis' || chart.step_h === 0 ? 'Surface analysis' : `Forecast T+${chart.step_h}h`;
+  const time = chart.valid_utc ? ` · ${bfFmt(chart.valid_utc)} (${appTime.label()})` : '';
+  return `${product}${time}`;
+}
+
+function bfPressureSources(payload) {
+  if (payload?.region !== 'rio' && !bfRegionIsRio()) return [];
+  return [
+    ['Brazilian Navy analysis', payload?.source_url || 'https://www.marinha.mil.br/chm/dados-do-smm-cartas-sinoticas/cartas-sinoticas'],
+    ['ECMWF pressure forecast', payload?.forecast?.url],
+    ['Alerta Rio radar', payload?.radar?.url || 'https://dashboardradar.cor.rio/'],
+    ['GOES-19 satellite', payload?.satellite?.url],
+  ].filter(([, url]) => url && bfSourceUrl(url));
 }
 
 function bfOpenImage(src, alt, caption) {
@@ -610,21 +748,35 @@ function bfRenderPressureCharts() {
   const grid = document.getElementById('bfPressureGrid');
   const meta = document.getElementById('bfPressureMeta');
   if (!grid) return;
+  const payload = bfPressurePayload();
+  const links = document.getElementById('bfPressureLinks');
+  links?.replaceChildren();
+  bfPressureSources(payload).forEach(([name, url]) => {
+    const link = document.createElement('a');
+    link.textContent = `${name} ↗`;
+    link.href = bfSourceUrl(url);
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    links?.append(link);
+  });
   const show = bfVisiblePressureCharts();
-  if (!show.length) {
-    grid.innerHTML = '';
-    if (meta) meta.textContent = '— Met Office charts unavailable';
-    return;
+  grid.replaceChildren();
+  const source = payload?.source || (bfRegionIsRio() ? 'Brazilian Navy · South Atlantic' : 'Met Office surface pressure');
+  if (meta) {
+    const age = show[0]?.valid_utc ? Date.now() - Date.parse(show[0].valid_utc) : 0;
+    meta.textContent = `· ${source}${show.length ? age > 0 ? ` · ${fcAge(show[0].valid_utc)}` : '' : ' · chart unavailable'}${payload?.stale ? ' · cached' : ''}`;
   }
-  grid.innerHTML = '';
   show.forEach(c => {
+    const url = bfSourceUrl(c.url);
+    if (!url) return;
     const fig = document.createElement('figure');
-    const img = document.createElement('img');
-    img.src = c.url;
-    img.alt = `Surface pressure T+${c.step_h}h`;
-    img.loading = 'lazy';
     const cap = document.createElement('figcaption');
-    cap.textContent = `T+${c.step_h}h — ${bfFmt(c.valid_utc)}:00`;
+    cap.textContent = bfPressureCaption(c);
+    const img = document.createElement('img');
+    img.src = url;
+    img.alt = cap.textContent;
+    img.loading = 'lazy';
+    img.addEventListener('error', () => { img.remove(); cap.textContent += ' · image unavailable'; }, {once: true});
     bfMakeImageExpandable(img, cap.textContent);
     fig.append(img, cap);
     grid.appendChild(fig);
@@ -664,7 +816,7 @@ function bfRenderGradientChart() {
     return;
   }
   const idxs = bfInRangeIdx(data.times);
-  const t = idxs.map(i => bfLocalISO(data.times[i]));
+  const t = idxs.map(i => data.times[i]);
 
   const traces = [
     { x: t, y: idxs.map(i => data.ws925_kt[i]), name: '925 hPa TWS (kt)',
@@ -689,7 +841,7 @@ function bfRenderGradientChart() {
       yaxis: 'y2' },
   ];
 
-  Plotly.newPlot(chartDiv, traces, {
+  appTime.plot(chartDiv, traces, {
     ...LIGHT_LAYOUT,
     height: 300,
     margin: { t: 40, b: 40, l: 55, r: 65 },
@@ -718,7 +870,7 @@ function bfRenderSkyChart() {
   if (!idxs.length) { section.style.display = 'none'; return; }
   section.style.display = '';
 
-  const t = idxs.map(i => bfLocalISO(sky.times[i]));
+  const t = idxs.map(i => sky.times[i]);
   const traces = [
     { x: t, y: idxs.map(i => sky.cloud_cover_pct[i]), name: 'Cloud cover (%)',
       type: 'scatter', mode: 'lines',
@@ -732,7 +884,7 @@ function bfRenderSkyChart() {
       yaxis: 'y2' },
   ];
 
-  Plotly.newPlot(chartDiv, traces, {
+  appTime.plot(chartDiv, traces, {
     ...LIGHT_LAYOUT,
     height: 260,
     margin: { t: 40, b: 40, l: 55, r: 65 },
@@ -762,7 +914,7 @@ function bfRenderWavesChart() {
   if (!idxs.length) { panel.style.display = 'none'; return; }
   panel.style.display = '';
 
-  const t = idxs.map(i => bfLocalISO(waves.times[i]));
+  const t = idxs.map(i => waves.times[i]);
   const traces = [
     { x: t, y: idxs.map(i => waves.height_m[i]), name: 'Height (m)',
       type: 'scatter', mode: 'lines+markers',
@@ -776,7 +928,7 @@ function bfRenderWavesChart() {
       yaxis: 'y2' },
   ];
 
-  Plotly.newPlot(chartDiv, traces, {
+  appTime.plot(chartDiv, traces, {
     ...LIGHT_LAYOUT,
     height: 260,
     margin: { t: 40, b: 40, l: 55, r: 65 },
@@ -826,13 +978,13 @@ function bfRenderEpsCharts(force) {
 
   const overlay = bfEpsOverlayModel();
   const overlayHours = overlay ? bfFilterHours(overlay.hours) : [];
-  const overlayX = overlayHours.map(h => bfLocalISO(h.time_utc));
+  const overlayX = overlayHours.map(h => h.time_utc);
 
   // ── TWS ──
   const ti = pick(twsIdxAll);
   const twsTraces = [{
     type: 'box',
-    x: ti.map(i => bfLocalISO(tws.times[i])),
+    x: ti.map(i => tws.times[i]),
     lowerfence: ti.map(i => tws.p10[i]),
     q1:         ti.map(i => tws.p25[i]),
     median:     ti.map(i => tws.p50[i]),
@@ -856,7 +1008,7 @@ function bfRenderEpsCharts(force) {
   }
   const twsDiv = document.getElementById('bfEpsTwsChart');
   if (twsDiv) {
-    Plotly.newPlot(twsDiv, twsTraces, {
+    appTime.plot(twsDiv, twsTraces, {
       ...LIGHT_LAYOUT,
       height: 300,
       margin: { t: 40, b: 40, l: 55, r: 20 },
@@ -872,7 +1024,7 @@ function bfRenderEpsCharts(force) {
   const di = pick(twdIdxAll);
   const twdTraces = [{
     type: 'box',
-    x: di.map(i => bfLocalISO(twd.times[i])),
+    x: di.map(i => twd.times[i]),
     lowerfence: di.map(i => twd.p10_dev[i] != null ? +(twd.p50[i] + twd.p10_dev[i]).toFixed(1) : null),
     q1:         di.map(i => +(twd.p50[i] + twd.p25_dev[i]).toFixed(1)),
     median:     di.map(i => twd.p50[i]),
@@ -897,7 +1049,7 @@ function bfRenderEpsCharts(force) {
   }
   const twdDiv = document.getElementById('bfEpsTwdChart');
   if (twdDiv) {
-    Plotly.newPlot(twdDiv, twdTraces, {
+    appTime.plot(twdDiv, twdTraces, {
       ...LIGHT_LAYOUT,
       height: 300,
       margin: { t: 40, b: 40, l: 70, r: 20 },
@@ -967,10 +1119,11 @@ function bfRerender() {
   renderBriefingEnsembleCharts();
   bfRenderEpsCharts();
   renderBriefingWindTable();
-  if (_bfCurrentData) _bfRenderCurrentChart(_bfCurrentData.payload);
-  if (_bfWindmapFramesCache) {
-    _bfRenderWindmapFrames(_bfWindmapFramesCache.frames);
-  }
+  bfSyncNativeMapOptions();
+  if (_bfCurrentData?.query === bfCurrentQuery() &&
+      (bfRegionIsRio() || document.getElementById('bfIncludeCurrent')?.checked)) _bfRenderCurrentChart(_bfCurrentData.payload);
+  const frames = bfCachedWindmapFrames();
+  if (frames.length) _bfRenderWindmapFrames(frames);
   bfRenderPressureCharts();
   bfRenderGradientChart();
   bfRenderSkyChart();
@@ -981,26 +1134,84 @@ function bfRerender() {
 // â”€â”€ Orchestrator â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 const BF_SCEN_TEMPLATE = 'Main: \nAlt 1: \nAlt 2: ';
 
+function bfRefreshTimeLabels() {
+  const meta = document.getElementById('bfMetaText');
+  const rows = () => [...document.querySelectorAll('#bfTableWrap tbody tr')];
+  if (!forecastData?.models?.some(model => model.hours?.length) ||
+      !document.getElementById('tab-briefing').classList.contains('active')) return;
+  const notes = new Map(rows().map(row => [row.dataset.timeUtc, row.querySelector('.bf-note-cell')?.textContent]));
+  if (meta) meta.textContent = bfReportMeta();
+  bfInitRange();
+  bfRerender();
+  for (const row of rows()) {
+    const note = notes.get(row.dataset.timeUtc);
+    if (note) row.querySelector('.bf-note-cell').textContent = note;
+  }
+}
+
+function bfReportMeta() {
+  const pos = currentLatLon();
+  const location = pos ? `${Math.abs(pos.lat).toFixed(4)}°${pos.lat < 0 ? 'S' : 'N'}, ${Math.abs(pos.lon).toFixed(4)}°${pos.lon < 0 ? 'W' : 'E'} · ` : '';
+  const { startTime, endTime } = bfGetRangeTimes();
+  const range = startTime && endTime ? ` · ${bfFmt(startTime)}–${bfFmt(endTime)}` : '';
+  return `${location}${appTime.label()}${range}`;
+}
+
+function bfSyncRangeControls() {
+  const range = document.getElementById('bfForecastRange');
+  if (range) range.hidden = !!(bfArchivedRange || rioRaceWindow());
+}
+
+function bfRaceSelectionChanged() {
+  if (!document.getElementById('tab-briefing').classList.contains('active')) return;
+  bfClearArchivedRange();
+  bfSyncRangeControls();
+  if (!forecastData) { bfRenderPressureCharts(); bfFetchAndRenderCurrent(); return; }
+  const meta = document.getElementById('bfMetaText');
+  if (meta && forecastData) meta.textContent = bfReportMeta();
+  bfRerender();
+  bfFetchAndRenderCurrent();
+}
+
+document.addEventListener('rio-race-window-change', bfRaceSelectionChanged);
+
+function bfPlaceSynopticSection(ready) {
+  const section = document.getElementById('bfSynopticSection');
+  const current = document.getElementById('bfCurrentPanel');
+  const fallback = document.getElementById('bfSynopticFallback');
+  const showFallback = !ready && bfRegionIsRio();
+  fallback.hidden = !showFallback;
+  (showFallback ? fallback : document.getElementById('bfSynopticHome')).append(section);
+  (showFallback ? fallback : document.getElementById('bfCurrentHome')).append(current);
+  document.getElementById('bfSynoptic').hidden = !ready;
+  if (showFallback) {
+    bfRenderPressureCharts();
+    bfFetchPressureCharts().then(bfRenderPressureCharts);
+    bfFetchAndRenderCurrent();
+  }
+}
+
 function renderBriefingTab() {
   const meta = document.getElementById('bfMetaText');
   const ready = !!forecastData?.models?.some(model => model.hours?.length);
   document.getElementById('bfEmpty').hidden = ready;
   document.getElementById('bfContent').hidden = !ready;
   document.getElementById('bfForecastTools').hidden = !ready;
+  bfPlaceSynopticSection(ready);
   bfRefreshArchiveList();
   if (!ready) {
     if (meta) meta.textContent = 'No forecast loaded';
     return;
   }
-  const pos = currentLatLon();
-  const now = new Date().toUTCString().replace(' GMT', ' UTC');
-  if (meta) meta.textContent = `${pos ? `${pos.lat.toFixed(4)}N, ${pos.lon.toFixed(4)}E` : ''}  -  ${now}`;
+  if (meta) meta.textContent = bfReportMeta();
 
   // Pre-print the scenario lines once
   const scenEl = document.getElementById('bfScenarios');
   if (scenEl && !scenEl.value) scenEl.value = BF_SCEN_TEMPLATE;
 
   bfInitRange();
+  bfSyncRangeControls();
+  if (meta) meta.textContent = bfReportMeta();
   bfPopulateModelOverride();
   bfRerender();
   bfFetchAndRenderCurrent();
@@ -1028,9 +1239,8 @@ function bfCircMeanDeg(vals) {
   return ((Math.atan2(s, c) * 180 / Math.PI) + 360) % 360;
 }
 
-function bfHourLabel(isoStr) {   // local time "1300"
-  const d = bfParseUtc(isoStr);
-  return String(d.getHours()).padStart(2, '0') + '00';
+function bfHourLabel(isoStr) {
+  return appTime.format(isoStr, {hour: '2-digit', minute: '2-digit'}).replace(':', '');
 }
 
 // Indices of `times` (ISO strings) that fall inside the selected briefing range
@@ -1173,22 +1383,9 @@ function bfConfidenceBullet() {
   return a ? [`Confidence: ${a.level} — ${a.detail}`] : [];
 }
 
-async function bfGetCurrentHours() {
-  const pos = currentLatLon();
-  if (!pos) return null;
-  const hours = parseInt(document.getElementById('fcHoursAhead')?.value || '48', 10);
-  if (_bfCurrentData && _bfCurrentData.lat === pos.lat && _bfCurrentData.lon === pos.lon) {
-    return _bfCurrentData.payload.hours;
-  }
-  try {
-    const resp = await fetch(`/api/ocean-current?lat=${pos.lat}&lon=${pos.lon}&hours=${hours}`);
-    if (!resp.ok) return null;
-    const payload = await resp.json();
-    _bfCurrentData = { lat: pos.lat, lon: pos.lon, hours, payload };
-    return payload.hours;
-  } catch {
-    return null;
-  }
+function bfTideText(payload) {
+  return bfTideWindowEvents(payload).map(event =>
+    `${event.type === 'high' ? 'HW' : 'LW'} ${bfFmt(event.time_utc)} · ${Number(event.height_m).toFixed(2)} m`);
 }
 
 async function bfAutoFillSummary() {
@@ -1206,16 +1403,19 @@ async function bfAutoFillSummary() {
     const winner = models.find(m => m.model_id === bfGetActiveModel()) || models[0];
     const biasKt = bfGetActiveBias() * MS_TO_KT;
     const fh = bfFilterHours(winner.hours);
+    if (!fh.length) { alert('There are no forecast hours in the selected race window.'); return; }
 
-    const [extras, currentHours] = await Promise.all([
+    const [extras, current] = await Promise.all([
       bfFetchExtras(),
-      bfGetCurrentHours(),
+      bfGetCurrentData().catch(() => null),
     ]);
+    const tides = bfTideText(current);
 
     const bullets = [
       ...bfWindBullets(fh, biasKt),
       ...bfRiskBullets(fh, extras?.sky),
-      ...(currentHours ? bfCurrentBullet(currentHours) : []),
+      ...(current?.hours ? bfCurrentBullet(current.hours) : []),
+      ...(tides.length ? [`Ilha Fiscal tide (${appTime.label()}): ${tides.join(' / ')}`] : []),
       ...(extras?.waves ? bfWaveBullet(extras.waves) : []),
       ...bfTempSunBullet(fh, extras?.sky),
       ...bfConfidenceBullet(),
@@ -1347,7 +1547,7 @@ async function bfExportPrint(crew) {
   const subtitle = document.getElementById('bfSubtitle')?.value || '';
   const notes = (document.getElementById('bfNotes')?.value || '').trim();
   const meta = document.getElementById('bfMetaText')?.textContent || '';
-  const exportedAt = new Date().toLocaleString();
+  const exportedAt = `${appTime.format(new Date(), {year: 'numeric', month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit'})} · ${appTime.label()}`;
 
   const win = window.open('', '_blank', 'width=1200,height=900');
   if (!win) {
@@ -1390,21 +1590,26 @@ async function bfExportPrint(crew) {
   const confidenceTxt = crew ? '' : (document.getElementById('bfConfidenceNotes')?.value || '').trim();
   const confAuto      = crew ? null : bfConfidenceAuto();
 
-  const pressureHtml = crew ? '' : bfVisiblePressureCharts().map(c => `
+  const pressurePayload = bfPressurePayload();
+  const pressureHtml = crew ? '' : bfVisiblePressureCharts().filter(c => bfSourceUrl(c.url)).map(c => `
     <figure style="margin:0">
-      <img src="${c.url}" alt="Surface pressure T+${c.step_h}h" style="border-radius:4px;border:1px solid #e2e8f0" />
-      <figcaption style="font-size:9px;color:#64748b;text-align:center;margin-top:2px;font-weight:600">T+${c.step_h}h — ${bfEscapeHtml(bfFmt(c.valid_utc))}:00</figcaption>
+      <img src="${bfEscapeHtml(bfSourceUrl(c.url))}" alt="Surface pressure" style="border-radius:4px;border:1px solid #e2e8f0" />
+      <figcaption style="font-size:9px;color:#64748b;text-align:center;margin-top:2px;font-weight:600">${bfEscapeHtml(bfPressureCaption(c))}</figcaption>
     </figure>`).join('');
+  const pressureLinks = crew ? '' : bfPressureSources(pressurePayload).map(([name, url]) =>
+    `<a href="${bfEscapeHtml(bfSourceUrl(url))}">${bfEscapeHtml(name)}</a>`).join(' · ');
+  const tideData = bfRegionIsRio() ? await bfGetCurrentData().catch(() => null) : null;
+  const tideText = bfTideText(tideData);
 
   // Wind maps: full follows the checkbox; crew includes them whenever frames are loaded
   const includeWindmaps = crew
-    ? !!_bfWindmapFramesCache?.frames?.length
+    ? !!bfCachedWindmapFrames().length
     : document.getElementById('bfIncludeWindmaps')?.checked;
   const { startTime: wStart, endTime: wEnd } = bfGetRangeTimes();
   const wStartMs = wStart ? bfParseUtc(wStart).getTime() : null;
   const wEndMs   = wEnd   ? bfParseUtc(wEnd).getTime()   : null;
-  const windmapFrames = includeWindmaps && _bfWindmapFramesCache?.frames
-    ? _bfWindmapFramesCache.frames.filter(f => {
+  const windmapFrames = includeWindmaps
+    ? bfCachedWindmapFrames().filter(f => {
         if (!f.time_utc) return true;
         const fMs = new Date(f.time_utc).getTime();
         if (wStartMs && fMs < wStartMs) return false;
@@ -1477,10 +1682,11 @@ td[style*="background"]{background-clip:padding-box}
     <div class="meta">${bfEscapeHtml(meta)}</div>
   </div>
   ${notes ? `<div class="notes">${bfEscapeHtml(notes)}</div>` : ''}
-  ${(synopticTxt || pressureHtml) ? `
+  ${(synopticTxt || pressureHtml || pressureLinks) ? `
   <div class="section">
-    <div class="label">1 · Synoptic Overview — Met Office surface pressure</div>
+    <div class="label">1 · Synoptic Overview${pressurePayload?.source ? ` · ${bfEscapeHtml(pressurePayload.source)}` : ''}</div>
     ${pressureHtml ? `<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:6px">${pressureHtml}</div>` : ''}
+    ${pressureLinks ? `<p>${pressureLinks}</p>` : ''}
     ${synopticTxt ? `<div class="notes">${bfEscapeHtml(synopticTxt)}</div>` : ''}
   </div>` : ''}
   ${(gradientImg || gradientTxt) ? `
@@ -1498,6 +1704,7 @@ td[style*="background"]{background-clip:padding-box}
     <div class="label">Hourly Forecast Table</div>
     <div class="table-wrap">${tableHtml}</div>
   </div>` : ''}
+  ${tideText.length ? `<div class="section"><div class="label">Ilha Fiscal tide · ${bfEscapeHtml(appTime.label())}</div><div>${tideText.map(bfEscapeHtml).join(' &nbsp; / &nbsp; ')}</div></div>` : ''}
   ${ensTwsImg ? `<div class="section"><div class="label">${crew ? 'Ensemble TWS' : '3 · Ensemble TWS'}</div><img src="${ensTwsImg}" alt="Ensemble TWS" /></div>` : ''}
   ${ensTwdImg ? `<div class="section"><div class="label">${crew ? 'Ensemble TWD' : '3 · Ensemble TWD'}</div><img src="${ensTwdImg}" alt="Ensemble TWD" /></div>` : ''}
   ${epsTwsImg ? `<div class="section"><div class="label">${crew ? 'ICON-EPS TWS Uncertainty' : '3 · ICON-EPS TWS Uncertainty'}</div><img src="${epsTwsImg}" alt="ICON-EPS TWS" /></div>` : ''}
@@ -1523,7 +1730,7 @@ td[style*="background"]{background-clip:padding-box}
       ${windmapFrames.map(f => `
         <figure style="margin:0">
           <img src="data:image/png;base64,${f.png_b64}" alt="${f.label}" style="border-radius:4px;border:1px solid #e2e8f0" />
-          <figcaption style="font-size:9px;color:#64748b;text-align:center;margin-top:2px;font-weight:600">${f.label}</figcaption>
+          <figcaption style="font-size:9px;color:#64748b;text-align:center;margin-top:2px;font-weight:600">${bfEscapeHtml(f.time_utc ? `${bfFmt(f.time_utc)} · ${appTime.label()}` : f.label || '')}</figcaption>
         </figure>`).join('')}
     </div>
   </div>` : ''}
@@ -1597,6 +1804,24 @@ document.getElementById('bfWindmapBtn')?.addEventListener('click', async () => {
 let _bfWindmapFramesCache = null;  // { lat, lon, hours, step, model, frames }
 const _bfUploadedGribs = [];       // { model_id, filename } — survives dropdown resets
 
+function bfSyncNativeMapOptions() {
+  const unavailable = bfRegionIsRio() && !bfGetActiveModel()?.startsWith('upload_');
+  const hint = document.getElementById('bfWindmapAvailability');
+  if (hint) hint.hidden = !unavailable;
+  for (const id of ['bfWindmapBtn', 'bfIncludeWindmaps', 'bfWindmapStep']) {
+    const control = document.getElementById(id);
+    if (control) control.disabled = unavailable;
+  }
+  if (unavailable) document.getElementById('bfWindmapsPanel').style.display = 'none';
+}
+
+function bfCachedWindmapFrames() {
+  const cache = _bfWindmapFramesCache;
+  const pos = currentLatLon();
+  return cache && pos && cache.lat === pos.lat && cache.lon === pos.lon &&
+    cache.model === (bfGetActiveModel() || 'harmonie_nl') ? cache.frames : [];
+}
+
 async function bfFetchAndRenderWindmaps() {
   const panel    = document.getElementById('bfWindmapsPanel');
   const grid     = document.getElementById('bfWindmapsGrid');
@@ -1644,6 +1869,8 @@ async function bfFetchAndRenderWindmaps() {
     const resp = await fetch(url);
     if (!resp.ok) throw new Error(await resp.text() || `HTTP ${resp.status}`);
     const data = await resp.json();
+    const selected = currentLatLon();
+    if (selected?.lat !== pos.lat || selected?.lon !== pos.lon || (bfGetActiveModel() || 'harmonie_nl') !== gifModel) return;
     _bfWindmapFramesCache = { lat: pos.lat, lon: pos.lon, hours, step, model: gifModel, framesStartIso, framesEndIso, frames: data.frames };
     _bfRenderWindmapFrames(data.frames);
     if (metaEl) metaEl.textContent = `— ${data.frames.length} frames`;
@@ -1665,18 +1892,7 @@ function _bfRenderWindmapFrames(frames) {
     const img = document.createElement('img');
     img.src = 'data:image/png;base64,' + f.png_b64;
     img.alt = f.label || '';
-    // Show local time so it matches the range selectors, with UTC offset for clarity
-    let caption = f.label || '';
-    if (f.time_utc) {
-      const dt = new Date(f.time_utc.endsWith('Z') ? f.time_utc : f.time_utc + 'Z');
-      const pad = n => String(n).padStart(2, '0');
-      const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-      const offsetMin = -dt.getTimezoneOffset();
-      const sign = offsetMin >= 0 ? '+' : '-';
-      const oh = pad(Math.floor(Math.abs(offsetMin) / 60));
-      const om = pad(Math.abs(offsetMin) % 60);
-      caption = `${pad(dt.getDate())} ${months[dt.getMonth()]}  ${pad(dt.getHours())}:${pad(dt.getMinutes())} (UTC${sign}${oh}:${om})`;
-    }
+    const caption = f.time_utc ? `${bfFmt(f.time_utc)} · ${appTime.label()}` : f.label || '';
     const cap = document.createElement('figcaption');
     cap.textContent = caption;
     bfMakeImageExpandable(img, caption);
@@ -1701,7 +1917,7 @@ document.getElementById('bfWindmapStep')?.addEventListener('change', () => {
   if (document.getElementById('bfIncludeWindmaps')?.checked) bfFetchAndRenderWindmaps();
 });
 document.getElementById('bfIncludeCurrent')?.addEventListener('change', () => {
-  if (document.getElementById('bfIncludeCurrent').checked) {
+  if (bfRegionIsRio() || document.getElementById('bfIncludeCurrent').checked) {
     bfFetchAndRenderCurrent();
   } else {
     document.getElementById('bfCurrentPanel').style.display = 'none';
@@ -1761,10 +1977,15 @@ document.getElementById('bfGribFileInput')?.addEventListener('change', async (e)
 // ── Save briefing as JSON ──────────────────────────────────────────────────────
 function bfBuildPayload() {
   const pos = currentLatLon();
+  const {startTime, endTime} = bfGetRangeTimes();
   return {
-    _version: 1,
+    _version: 2,
     lat: pos?.lat ?? null,
     lon: pos?.lon ?? null,
+    time_zone: appTime.locationZone(),
+    time_display: appTime.mode(),
+    range_start_utc: startTime ? bfParseUtc(startTime).toISOString() : null,
+    range_end_utc: endTime ? bfParseUtc(endTime).toISOString() : null,
     winner_model_id: _winnerModelId,
     bias_ws_ms: _biasWsMs,
     hours_ahead: parseInt(document.getElementById('fcHoursAhead')?.value || '48', 10),
@@ -1811,6 +2032,11 @@ function bfApplyPayload(payload) {
   if (payload.lon != null) document.getElementById('lon').value = payload.lon;
   document.getElementById('savedLocation').value = '';
   locationSelectionChanged(null);
+  appTime.setLocation({lat: payload.lat, lon: payload.lon, time_zone: payload.time_zone});
+  if (payload.time_display) appTime.setMode(payload.time_display);
+  const start = bfParseUtc(payload.range_start_utc);
+  const end = bfParseUtc(payload.range_end_utc);
+  if (start <= end) bfArchivedRange = {startTime: start.toISOString(), endTime: end.toISOString()};
   beginManualForecast();
 
   // Restore global forecast state (variables defined in forecast.js)

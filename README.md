@@ -214,3 +214,29 @@ accumulates from subsequent collection (or forecasts with trusted source run
 metadata); a newly followed location can initially show raw forecasts. The
 collector stores point values rather than large GRIB files. Archive retention
 is not yet automatic; monitor database growth for long-running deployments.
+
+## Rio regatta
+
+Select the existing **SSL Rio** location or choose a point in Guanabara Bay.
+Race dates and times are entered in `America/Sao_Paulo`. Forecast, Weather
+Report and Briefing use the selected window. The UTC display switch changes
+labels only. The window is saved in this browser for each location.
+
+ECMWF, GFS and ICON Global form the regional comparison. Santos Dumont and
+Galeão reports are coastal references. The Rio six-hour bias calculation uses
+representative on-water observations. The briefing shows the regional pressure
+analysis and Ilha Fiscal high/low water separately from the Guanabara current
+forecast link. PortosRio supplies observed wind at RJ-4 and Fortaleza de Santa
+Cruz, wave observations at RJ-4 and Ilha do Pai, and swell at Ilha do Pai.
+These coastal stations are shown as context and carry separate timestamps for
+each type of measurement.
+
+Send external WRF and FuXi point forecasts to the existing
+`POST /api/forecasts/push` using the configured `X-Ingest-Token` header and
+respectively `wrf_rio` or `fuxicfd_rio` as `model_id`. The payload includes
+`run_time_utc` and a `points` array with `valid_time_utc`, `lat`, `lon`, `u10`
+and `v10` in m/s (positive east and north). Include the selected course and
+any desired observation sites, sampled at their coordinates. Rio point
+comparisons allow up to 100 m between the requested point and stored sample.
+The external runs appear as raw comparison series and are excluded from the
+operational blend.

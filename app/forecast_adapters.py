@@ -18,7 +18,7 @@ from .scoring import speed_dir_to_uv
 logger = logging.getLogger("wind_validation.forecast_adapters")
 
 CORE_HOURLY_VARS = ["wind_speed_10m", "wind_direction_10m"]
-EXTRA_BASE_HOURLY_VARS = ["windgusts_10m", "temperature_2m", "precipitation"]
+EXTRA_BASE_HOURLY_VARS = ["wind_gusts_10m", "temperature_2m", "precipitation"]
 EXTRA_DIAG_HOURLY_VARS = [
     "cloud_cover",
     "pressure_msl",
@@ -74,6 +74,8 @@ class OpenMeteoForecastAdapter:
             "icon_eu":      settings.openmeteo_icon_eu_url,
             "arpege":       settings.openmeteo_arpege_url,
             "ecmwf_global": settings.openmeteo_ecmwf_url,
+            "gfs_global":   settings.openmeteo_gfs_global_url,
+            "icon_global":  settings.openmeteo_icon_global_url,
         }
         self.model_param_map = {
             "harmonie_nl":  settings.openmeteo_knmi_model,
@@ -83,6 +85,8 @@ class OpenMeteoForecastAdapter:
             "icon_eu":      settings.openmeteo_icon_eu_model,
             "arpege":       settings.openmeteo_arpege_model,
             "ecmwf_global": settings.openmeteo_ecmwf_model,
+            "gfs_global":   settings.openmeteo_gfs_global_model,
+            "icon_global":  settings.openmeteo_icon_global_model,
         }
         # Previous runs API — single endpoint, returns actual archived forecast runs
         self.previous_runs_url = settings.openmeteo_previous_runs_url
@@ -186,7 +190,7 @@ class OpenMeteoForecastAdapter:
                     pass
 
             hourly = payload[i].get("hourly", {})
-            gusts = hourly.get("windgusts_10m", []) if include_extras else []
+            gusts = hourly.get("wind_gusts_10m", hourly.get("windgusts_10m", [])) if include_extras else []
             temps = hourly.get("temperature_2m", []) if include_extras else []
             precips = hourly.get("precipitation", []) if include_extras else []
             clouds = hourly.get("cloud_cover", []) if include_extras else []

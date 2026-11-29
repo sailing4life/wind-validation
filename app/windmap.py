@@ -1,13 +1,13 @@
-"""Wind map GIF generator — native Météo-France GRIB grids via meteofetch.
+"""Wind map GIF generator — native GRIB grids from explicit forecast sources.
 
 Data sources
 ------------
-* ``arpege025``  – ARPEGE 0.25° global model (default; good for NL / North Sea)
+* ``arpege01``   – ARPEGE 0.1° Europe model
+* ``arpege025``  – ARPEGE 0.25° global model
 * ``arome025``   – AROME 0.025° high-res model (France + neighbours incl. NL coast)
 
-Each model is fetched via meteofetch (paquet='SP2') which returns U10/V10 as
-xarray DataArrays at the native grid spacing — no artificial point-grid
-re-sampling.
+Météo-France models are fetched via meteofetch and rendered at native grid
+spacing. Other supported sources dispatch to their own GRIB adapters.
 
 Rendering per frame
 -------------------
@@ -165,21 +165,12 @@ def _dt_to_iso(dt: datetime) -> str:
 # ── GRIB source routing ────────────────────────────────────────────────────────
 
 def _model_to_grib_source(model_param: str) -> str:
-    """Map an Open-Meteo model_param string to a GRIB data source key."""
-    p = model_param.lower()
-    if p.startswith("local_upload:"):
+    """Reject requests without an explicit, matching native GRIB source."""
+    if model_param.startswith("local_upload:"):
         return "local_upload"
-    if "aladin" in p:
-        return "aladin_cz"
-    if "knmi" in p or "harmonie" in p:
-        return "harmonie_s3"
-    if "icon" in p:
-        return "icon_d2_dwd"
-    if "openwrf" in p or "wrf" in p:
-        return "openwrf"
-    if "arpege" in p or "ecmwf" in p:
-        return "arpege025"
-    return "arome025"
+    if model_param in {"aladin_cz", "harmonie_s3", "icon_d2_dwd", "openwrf", "arpege01", "arpege025", "arome025"}:
+        return model_param
+    raise ValueError("No matching native GRIB source is configured for this wind map.")
 
 
 # ── shared GRIB helpers ────────────────────────────────────────────────────────
@@ -713,53 +704,12 @@ def _fetch_meteofetch(
             "Linux: apt-get install libeccodes-dev && pip install meteofetch"
         ) from exc
 
-    if model == "arpege025":
-        candidates = [("arpege025", _mf.Arpege025)]
-    else:
-        # AROME001 (0.01°) domain is ~1750×2800 = 5 M pts → 2 GB/variable at 48 steps.
-        # Use AROME0025 only to keep peak memory well under 8 GB.
-        candidates = [("arome025", _mf.Arome0025)]
-
-    last_exc: Exception | None = None
-    for name, Model in candidates:
-        logger.info("Fetching %s GRIB (SP1) via meteofetch…", name)
-        try:
-            ds = Model.get_latest_forecast(paquet="SP1")
-        except Exception as exc:
-            logger.warning("meteofetch %s failed: %s", name, exc)
-            last_exc = exc
-            continue
-
-        if "u10" not in ds or "v10" not in ds:
-            logger.warning("%s: u10/v10 absent (keys: %s), trying next", name, list(ds.keys()))
-            del ds; gc.collect()
-            continue
-
-        # Extract only u10/v10 and free the rest of ds (other variables, potentially large)
-        u_da = ds["u10"]
-        v_da = ds["v10"]
-        del ds; gc.collect()
-
-        try:
-            result = _clip_and_pack(
-                u_da, v_da,
-                lat_min, lat_max, lon_min, lon_max,
-                max_hours,
-            )
-            logger.info("Using %s (%d frames)", name, result[2].shape[0])
-            return result
-        except ValueError as exc:
-            # bbox outside this model's domain — try next resolution
-            logger.info("%s bbox miss (%s), trying fallback", name, exc)
-            last_exc = exc
-            del u_da, v_da; gc.collect()
-            continue
-
-    raise RuntimeError(
-        f"All meteofetch candidates failed for bbox "
-        f"({lat_min:.2f}–{lat_max:.2f} N, {lon_min:.2f}–{lon_max:.2f} E). "
-        f"Last error: {last_exc}"
-    )
+    provider = {"arpege01": _mf.Arpege01, "arpege025": _mf.Arpege025, "arome025": _mf.Arome0025}[model]
+    logger.info("Fetching %s GRIB (SP1) via meteofetch", model)
+    fields = provider.get_latest_forecast(paquet="SP1", variables=("u10", "v10"))
+    if "u10" not in fields or "v10" not in fields:
+        raise RuntimeError(f"{model} GRIB has no 10 m wind components")
+    return _clip_and_pack(fields["u10"], fields["v10"], lat_min, lat_max, lon_min, lon_max, max_hours)
 
 
 # ── Czech ALADIN (ČHMÚ Lambert 2.3 km) ────────────────────────────────────────
@@ -1009,7 +959,7 @@ def _fetch_local_grib(
 def _fetch_grib_grid(
     lat_min: float, lat_max: float,
     lon_min: float, lon_max: float,
-    model_param: str = "knmi_seamless",
+    model_param: str = "harmonie_s3",
     max_hours: int = 48,
     center_lat: float | None = None,
     center_lon: float | None = None,
@@ -1039,8 +989,7 @@ def _fetch_grib_grid(
         clon = center_lon if center_lon is not None else (lon_min + lon_max) / 2
         return _fetch_openwrf(clat, clon, lat_min, lat_max, lon_min, lon_max, max_hours)
 
-    mf_model = "arpege025" if source == "arpege025" else "arome025"
-    return _fetch_meteofetch(lat_min, lat_max, lon_min, lon_max, mf_model, max_hours)
+    return _fetch_meteofetch(lat_min, lat_max, lon_min, lon_max, source, max_hours)
 
 
 # ── frame rendering ────────────────────────────────────────────────────────────
@@ -1183,21 +1132,25 @@ def _filter_by_range(
     """Return (times_utc, labels, u, v) filtered to [start_iso, end_iso]."""
     if not start_iso and not end_iso:
         return times_utc, labels, u_arr, v_arr
-    start_dt = datetime.fromisoformat(start_iso.rstrip("Z")).replace(tzinfo=UTC) if start_iso else None
-    end_dt   = datetime.fromisoformat(end_iso.rstrip("Z")).replace(tzinfo=UTC)   if end_iso   else None
+
+    def parse_time(value: str) -> datetime:
+        parsed = datetime.fromisoformat(value)
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+    start_dt = parse_time(start_iso) if start_iso else None
+    end_dt = parse_time(end_iso) if end_iso else None
     keep = []
     for i, t in enumerate(times_utc):
         if not t:
-            keep.append(i)
             continue
-        dt = datetime.fromisoformat(t.rstrip("Z")).replace(tzinfo=UTC)
+        dt = parse_time(t)
         if start_dt and dt < start_dt:
             continue
         if end_dt and dt > end_dt:
             continue
         keep.append(i)
     if not keep:
-        return times_utc, labels, u_arr, v_arr  # no match — return all
+        raise ValueError("No wind map frames are available in the requested time window.")
     return (
         [times_utc[i] for i in keep],
         [labels[i]    for i in keep],
@@ -1215,13 +1168,7 @@ def generate_wind_gif(
     start_iso:    str = "",      # ISO8601 UTC — only include frames >= this time
     end_iso:      str = "",      # ISO8601 UTC — only include frames <= this time
 ) -> bytes:
-    """Generate animated wind barb GIF from native Météo-France GRIB data.
-
-    ``model_param`` is the Open-Meteo model ID; we map it to the matching
-    meteofetch model:
-      * ``meteofrance_arome_france_hd`` → arome025
-      * anything else                   → arpege025  (global, always works)
-    """
+    """Generate an animated wind barb GIF from the requested native GRIB source."""
     import concurrent.futures
 
     lat_min, lat_max = lat - AREA_LAT_DEG, lat + AREA_LAT_DEG

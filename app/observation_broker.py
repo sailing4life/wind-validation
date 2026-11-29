@@ -1,11 +1,14 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
+from threading import Lock
 
-from .adapters import BaseSourceAdapter, BrightSkyAdapter, IsdAdapter, ItalyRegionalAdapter, KnmiAdapter, MetarAdapter, MeteoFranceAdapter, SocibPalmaAdapter
+from .adapters import BaseSourceAdapter, BrightSkyAdapter, IsdAdapter, ItalyRegionalAdapter, KnmiAdapter, MetarAdapter, MeteoFranceAdapter, RIO_METAR_STATIONS, SocibPalmaAdapter
+from .cache import TTLCache
 from .config import Settings
 from .dublin_bay_adapter import DublinBayBuoyAdapter
 from .domain import Observation, Station
+from .geo import haversine_km
 from .qc import qc_observations
 from .repositories import InMemoryRepository
 from .regional_adapters import ImgwAdapter, NdbcAdapter, RwsAdapter, SmhiAdapter, VivaAdapter
@@ -28,8 +31,13 @@ class ObservationBroker:
         self._rws = RwsAdapter(settings)
         self._ndbc = NdbcAdapter(settings)
         self._imgw = ImgwAdapter(settings)
+        self._rio_now_lock = Lock()
+        # One poll for both reference stations, shared across all Rio pins.
+        self._rio_now_cache: TTLCache[tuple[datetime, dict[str, Observation]]] = TTLCache(300)
 
     def _source_order(self, country: str) -> list[BaseSourceAdapter]:
+        if country == "BR":
+            return [self._metar, self._isd]
         if country == "IE":
             return [self._dublin_bay, self._metar, self._isd]
         if country == "NL":
@@ -78,3 +86,40 @@ class ObservationBroker:
         cleaned = qc_observations(rows, start, end)
         passed = [r for r in cleaned if r.qc_passed]
         return passed, provenance
+
+    def rio_now(self, lat: float, lon: float, radius_km: float) -> dict:
+        """Latest airport context, independent of the followed forecast schedule."""
+        with self._rio_now_lock:
+            cached = self._rio_now_cache.get("rio")
+            if cached is None:
+                checked_at = datetime.now(UTC)
+                start = checked_at - timedelta(hours=6)
+                station_ids = {station.station_id for station in RIO_METAR_STATIONS}
+                rows = self._metar.get_obs(self.repo, station_ids, start, checked_at)
+                latest: dict[str, Observation] = {}
+                for row in qc_observations(rows, start, checked_at):
+                    previous = latest.get(row.station_id)
+                    if row.qc_passed and (previous is None or row.time_utc > previous.time_utc):
+                        latest[row.station_id] = row
+                cached = checked_at, latest
+                self._rio_now_cache.set("rio", cached)
+            checked_at, latest = cached
+
+        points = []
+        for station in RIO_METAR_STATIONS:
+            row = latest.get(station.station_id)
+            if row is None or haversine_km(lat, lon, station.lat, station.lon) > radius_km:
+                continue
+            points.append({
+                "station_id": station.station_id,
+                "source": row.source,
+                "lat": station.lat,
+                "lon": station.lon,
+                "time_utc": row.time_utc,
+                "ws_ms": row.ws_ms,
+                "wd_deg": row.wd_deg,
+                "gust_ms": row.gust_ms,
+                "station_type": station.station_type,
+                "context_only": True,
+            })
+        return {"checked_at_utc": checked_at, "fresh_for_minutes": 90, "observation_points": points}

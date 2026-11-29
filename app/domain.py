@@ -14,6 +14,7 @@ class ModelDefinition:
     is_global_baseline: bool = False
     status: str = "ACTIVE"
     on_demand: bool = False   # if True, skip coverage_availability check in select_candidate_models
+    comparison_only: bool = False
 
 
 @dataclass(slots=True)

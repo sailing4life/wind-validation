@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -14,10 +15,18 @@ except ZoneInfoNotFoundError:
 
 from .config import Settings
 from .domain import Observation, Station
-from .geo import detect_country, haversine_km
+from .geo import detect_country, haversine_km, is_rio_bay
 from .repositories import InMemoryRepository
 
 logger = logging.getLogger("wind_validation.adapters")
+
+# Curated references remain selectable during a METAR discovery outage. Both
+# are airfields and do not represent wind measured on the racing area.
+RIO_METAR_STATIONS = (
+    Station("METAR_SBRJ", "metar", "BR", -22.9104, -43.1628, 3.0, external_id="SBRJ", station_type="airport"),
+    Station("METAR_SBGL", "metar", "BR", -22.8100, -43.2506, 9.0, external_id="SBGL", station_type="airport"),
+)
+_RIO_METAR_ICAOS = {station.external_id for station in RIO_METAR_STATIONS}
 
 
 def _normalize_api_key(raw: str | None) -> str:
@@ -385,6 +394,8 @@ class MetarAdapter(BaseSourceAdapter):
     """
     source_name = "metar"
     _AWC_URL = "https://aviationweather.gov/api/data/metar"
+    _NWS_STATION_URL = "https://tgftp.nws.noaa.gov/data/observations/metar/stations"
+    _METAR_WIND = re.compile(r"\b(\d{6})Z\s+(?:(?:AUTO|COR)\s+)*(\d{3})(\d{2,3})(?:G(\d{2,3}))?KT\b")
     _KNOTS_TO_MS = 0.514444
 
     def _live_enabled(self) -> bool:
@@ -400,6 +411,8 @@ class MetarAdapter(BaseSourceAdapter):
         """Discover airports within radius by querying AWC with a bbox."""
         if not self._live_enabled():
             return []
+        if is_rio_bay(lat, lon):
+            return [s for s in RIO_METAR_STATIONS if haversine_km(lat, lon, s.lat, s.lon) <= radius_km]
         try:
             with httpx.Client(timeout=self.settings.request_timeout_seconds) as client:
                 resp = client.get(self._AWC_URL, params={
@@ -439,6 +452,26 @@ class MetarAdapter(BaseSourceAdapter):
         logger.info("METAR discovered %d airports within %.0f km of (%.2f, %.2f)", len(stations), radius_km, lat, lon)
         return stations
 
+    def _rio_latest_fallback(
+        self, client: httpx.Client, icao: str, station_id: str, start: datetime, end: datetime,
+    ) -> Observation | None:
+        try:
+            response = client.get(f"{self._NWS_STATION_URL}/{icao}.TXT", timeout=self.settings.request_timeout_seconds)
+            response.raise_for_status()
+            header, report = response.text.strip().split("\n", 1)
+            observed_at = datetime.strptime(header.strip(), "%Y/%m/%d %H:%M").replace(tzinfo=UTC)
+        except (httpx.HTTPError, ValueError):
+            logger.info("NWS METAR fallback unavailable for %s", icao)
+            return None
+        match = self._METAR_WIND.search(report)
+        if not match or not start <= observed_at <= end or observed_at.strftime("%d%H%M") != match[1]:
+            return None
+        return Observation(
+            station_id=station_id, source=self.source_name, time_utc=observed_at,
+            ws_ms=int(match[3]) * self._KNOTS_TO_MS, wd_deg=float(match[2]),
+            gust_ms=int(match[4]) * self._KNOTS_TO_MS if match[4] else None,
+        )
+
     def get_obs(self, repo: InMemoryRepository, station_ids: set[str], start: datetime, end: datetime) -> list[Observation]:
         if not self._live_enabled():
             return []
@@ -453,8 +486,10 @@ class MetarAdapter(BaseSourceAdapter):
         # Batch into groups of 100 to stay within URL limits
         icao_list = list(icao_to_id.keys())
         rows: list[Observation] = []
+        rio_only = set(icao_list) <= _RIO_METAR_ICAOS
+        timeout = self.settings.request_timeout_seconds if rio_only else max(self.settings.request_timeout_seconds, 20.0)
         try:
-            with httpx.Client(timeout=max(self.settings.request_timeout_seconds, 20.0)) as client:
+            with httpx.Client(timeout=timeout) as client:
                 for i in range(0, len(icao_list), 100):
                     batch = icao_list[i:i + 100]
                     try:
@@ -497,10 +532,21 @@ class MetarAdapter(BaseSourceAdapter):
                             continue
                         if ts < start or ts > end:
                             continue
+                        try:
+                            gust = float(item["wgst"]) * self._KNOTS_TO_MS
+                        except (KeyError, TypeError, ValueError):
+                            gust = None
                         rows.append(Observation(
                             station_id=internal, source=self.source_name,
-                            time_utc=ts, ws_ms=ws_ms, wd_deg=wd_deg,
+                            time_utc=ts.astimezone(UTC), ws_ms=ws_ms, wd_deg=wd_deg, gust_ms=gust,
                         ))
+                seen = {row.station_id for row in rows}
+                for icao in _RIO_METAR_ICAOS.intersection(icao_to_id):
+                    station_id = icao_to_id[icao]
+                    if station_id not in seen:
+                        latest = self._rio_latest_fallback(client, icao, station_id, start, end)
+                        if latest is not None:
+                            rows.append(latest)
         except Exception as exc:
             logger.warning("METAR fetch failed", exc_info=exc)
             return []

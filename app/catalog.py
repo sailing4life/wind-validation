@@ -4,7 +4,7 @@ from dataclasses import asdict
 from typing import Iterable
 
 from .domain import ModelDefinition
-from .geo import detect_country, in_bbox
+from .geo import RIO_BAY_BBOX, detect_country, in_bbox
 
 
 def default_model_catalog() -> list[ModelDefinition]:
@@ -58,6 +58,38 @@ def default_model_catalog() -> list[ModelDefinition]:
             coverage_bbox={"min_lat": -90.0, "max_lat": 90.0, "min_lon": -180.0, "max_lon": 180.0},
             priority_by_country={"NL": 10, "FR": 10, "IT": 10, "OTHER": 10},
             is_global_baseline=True,
+        ),
+        ModelDefinition(
+            model_id="gfs_global",
+            provider="NOAA / NCEP",
+            category="global",
+            coverage_bbox=dict(RIO_BAY_BBOX),
+            priority_by_country={"BR": 11},
+        ),
+        ModelDefinition(
+            model_id="icon_global",
+            provider="DWD",
+            category="global",
+            coverage_bbox=dict(RIO_BAY_BBOX),
+            priority_by_country={"BR": 12},
+        ),
+        ModelDefinition(
+            model_id="wrf_rio",
+            provider="WRF",
+            category="regional",
+            coverage_bbox=dict(RIO_BAY_BBOX),
+            priority_by_country={"BR": 30},
+            on_demand=True,
+            comparison_only=True,
+        ),
+        ModelDefinition(
+            model_id="fuxicfd_rio",
+            provider="FuXi-CFD",
+            category="microscale",
+            coverage_bbox=dict(RIO_BAY_BBOX),
+            priority_by_country={"BR": 31},
+            on_demand=True,
+            comparison_only=True,
         ),
         ModelDefinition(
             model_id="openwrf",
