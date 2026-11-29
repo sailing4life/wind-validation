@@ -18,6 +18,7 @@
     });
     current = name;
     document.body.dataset.workspace = name;
+    globalThis.overviewMap?.sync();
     document.title = `${tabs.find(tab => tab.dataset.tab === name).querySelector('span').textContent} · Wind Validation`;
     main.scrollTop = positions.get(name) || 0;
     document.getElementById('analysisOptions').open = name === 'validation';

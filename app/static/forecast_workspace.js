@@ -12,6 +12,7 @@ function selectForecastView(name) {
   document.querySelectorAll('[data-forecast-panel]').forEach(panel => {
     panel.hidden = panel.dataset.forecastPanel !== name;
   });
+  globalThis.overviewMap?.sync();
   if (name === 'weather') {
     document.getElementById('wxDetails').open = true;
     if (forecastData && typeof renderWeatherTab === 'function') renderWeatherTab();

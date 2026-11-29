@@ -64,6 +64,77 @@ function bestSeriesLabel() {
   return _winnerModelId || 'Best model';
 }
 
+let overviewHour = null;
+
+function overviewForecastHours(series, window, now) {
+  const start = window ? Date.parse(window.start) : now;
+  const end = window ? Date.parse(window.end) : now + 12 * 3600000;
+  const hours = (series?.hours || []).filter(hour => {
+    const time = Date.parse(hour.time_utc);
+    return time >= start && time <= end;
+  });
+  if (hours.length <= 7) return hours;
+  const step = (hours.length - 1) / 6;
+  return Array.from({length: 7}, (_, index) => hours[Math.round(index * step)]);
+}
+
+function renderOverviewForecast() {
+  const target = document.getElementById('overviewForecastHours');
+  if (!target) return;
+  const modelSource = document.getElementById('overviewForecastSource');
+  const series = bestSeries();
+  const window = globalThis.rioRaceWindow?.();
+  const hours = overviewForecastHours(series, window, Date.now());
+  target.replaceChildren();
+  modelSource.textContent = series
+    ? `${series === forecastData.blend ? 'Model blend' : series.model_id} · ${window ? 'Race window' : 'Next 12 hours'} · ${appTime.label()}`
+    : '';
+  if (!hours.length) {
+    const empty = document.createElement('p');
+    empty.className = 'fc-empty';
+    empty.textContent = !series ? 'Load a forecast for the selected point.'
+      : window ? 'The loaded forecast has no hours in the chosen race window.'
+        : 'The loaded forecast has no values in the next 12 hours.';
+    target.append(empty);
+    overviewHour = null;
+    globalThis.overviewMap?.setForecastHour(null);
+    return;
+  }
+  const grid = document.createElement('div');
+  grid.className = 'overview-hour-grid';
+  if (!hours.some(hour => hour.time_utc === overviewHour)) overviewHour = hours[0].time_utc;
+  const knots = number => Number.isFinite(number) ? Math.round(number * MS_TO_KT) : null;
+  for (const hour of hours) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'overview-hour';
+    button.dataset.timeUtc = hour.time_utc;
+    button.setAttribute('aria-pressed', String(overviewHour === hour.time_utc));
+    const time = document.createElement('time');
+    time.dateTime = hour.time_utc;
+    time.textContent = appTime.format(hour.time_utc);
+    const speed = knots(hour.corrected_ws_ms ?? hour.ws_ms);
+    const wind = document.createElement('strong');
+    wind.textContent = speed == null ? '—' : `${speed} kt`;
+    const gust = knots(hour.corrected_gust_ms ?? hour.gust_ms);
+    const direction = hour.corrected_wd_deg ?? hour.wd_deg;
+    const detail = document.createElement('small');
+    detail.textContent = [
+      Number.isFinite(direction) ? `from ${Math.round(direction) % 360}°` : '',
+      gust != null ? `gust ${gust} kt` : '',
+    ].filter(Boolean).join(' · ');
+    button.append(time, wind, detail);
+    button.addEventListener('click', () => {
+      overviewHour = hour.time_utc;
+      for (const option of grid.children) option.setAttribute('aria-pressed', String(option === button));
+      globalThis.overviewMap?.setForecastHour(overviewHour);
+    });
+    grid.append(button);
+  }
+  target.append(grid);
+  globalThis.overviewMap?.setForecastHour(overviewHour);
+}
+
 function modelColor(modelId) {
   if (!forecastData) return '#94a3b8';
   const idx = forecastData.models.findIndex(m => m.model_id === modelId);
@@ -1015,6 +1086,9 @@ function resetForecastLocation() {
   document.getElementById('fcGradientPanel').style.display = 'none';
   document.getElementById('fcIconEpsRow').style.display = 'none';
   globalThis.renderRioForecast?.(null);
+  overviewHour = null;
+  globalThis.overviewMap?.renderForecast(null, null);
+  renderOverviewForecast();
   if (typeof bfClearArchivedRange === 'function') bfClearArchivedRange();
   renderNowStations(null); renderForecastChanges(); renderAllCharts();
   if (typeof renderBriefingTab === 'function' && document.getElementById('tab-briefing').classList.contains('active')) renderBriefingTab();
@@ -1035,6 +1109,8 @@ function renderPreparedForecast(data, validation = null, comparison = null) {
   if (selectedLocationRecord?.monitoring_enabled && data.hours_ahead) document.getElementById('fcHoursAhead').value = data.hours_ahead;
   _forecastValidation = validation; _forecastComparison = comparison;
   _winnerModelId = data.winner_model_id || validation?.winner_model_id || '';
+  globalThis.overviewMap?.renderForecast(data, validation);
+  renderOverviewForecast();
   _validationQueryId = validation?.query_id || '';
   _biasWsMs = data.bias_ws_ms || 0;
   _ensembleData = null; _gradientData = null;
@@ -1052,6 +1128,7 @@ function renderPreparedForecast(data, validation = null, comparison = null) {
 }
 function renderNowStations(validation) {
   _forecastValidation = validation;
+  if (globalThis.renderOverviewObservations?.(validation)) return;
   const container = document.getElementById('fcNowStations');
   container.replaceChildren();
   const latest = new Map();
@@ -1143,6 +1220,7 @@ function renderForecastChanges() {
 
 }
 function fcRefreshTimeLabels() {
+  renderOverviewForecast();
   if (!forecastData) return;
   renderNowStations(_forecastValidation);
   renderForecastChanges();
@@ -1158,7 +1236,10 @@ function resizeForecastCharts() {
   });
 }
 document.getElementById('wxDetails').addEventListener('toggle', e => { if (e.target.open && forecastData && typeof renderWeatherTab === 'function') { renderWeatherTab(); resizeForecastCharts(); } });
-document.addEventListener('rio-race-window-change', () => { if (forecastData) renderAllCharts(); });
+document.addEventListener('rio-race-window-change', () => {
+  renderOverviewForecast();
+  if (forecastData) renderAllCharts();
+});
 document.getElementById('fcLoadExtras').addEventListener('click', async () => {
   if (!forecastData) return;
   const button = document.getElementById('fcLoadExtras'); button.disabled = true;

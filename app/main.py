@@ -747,6 +747,36 @@ async def current_atlas_tides(
     }
 
 
+@app.get("/api/overview/radar")
+async def overview_radar() -> dict:
+    from .overview_media import mendanha_latest
+
+    frame = await mendanha_latest()
+    if frame is None:
+        raise HTTPException(status_code=503, detail="Mendanha radar unavailable")
+    return frame
+
+
+@app.get("/api/overview/radar/image/{filename}")
+async def overview_radar_image(filename: str) -> Response:
+    from .overview_media import mendanha_image
+
+    image = await mendanha_image(filename)
+    if image is None:
+        raise HTTPException(status_code=404, detail="Radar image unavailable")
+    return Response(image, media_type="image/png", headers={"Cache-Control": "public, max-age=300"})
+
+
+@app.get("/api/overview/satellite")
+async def overview_satellite() -> Response:
+    from .overview_media import satellite_image
+
+    image = await satellite_image()
+    if image is None:
+        raise HTTPException(status_code=503, detail="GOES-19 image unavailable")
+    return Response(image, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=120"})
+
+
 @app.get("/api/rio/pressure-image/{filename}")
 async def rio_surface_image(filename: str) -> Response:
     from .rio_synoptic import rio_pressure_image

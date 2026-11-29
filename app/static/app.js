@@ -31,21 +31,17 @@ const modelToggles   = document.getElementById("modelToggles");
 // ── map ──────────────────────────────────────────────────────────────────────
 const map = L.map("map").setView([50.5, 7.0], 5);
 L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-  maxZoom: 12,
+  maxZoom: 18,
   attribution: "&copy; OpenStreetMap contributors",
 }).addTo(map);
 
 const stationLayer = L.layerGroup().addTo(map);
 const obsLayer     = L.layerGroup().addTo(map);
 
-let clickMarker = null;
-
 map.on("click", (e) => {
   const { lat, lng } = e.latlng;
   latInput.value = lat.toFixed(4);
   lonInput.value = lng.toFixed(4);
-  if (clickMarker) map.removeLayer(clickMarker);
-  clickMarker = L.marker([lat, lng]).addTo(map);
   document.getElementById('savedLocation').value = '';
   locationSelectionChanged(null);
 });
@@ -77,6 +73,8 @@ function refreshRioLocation() {
   const activeLocation = querySource === 'point' ? location : null;
   appTime.setLocation(activeLocation);
   renderRioLocation(activeLocation);
+  globalThis.overviewMap?.setLocation(activeLocation);
+  globalThis.renderOverviewImagery?.(activeLocation);
   if (!rioPointSelected()) appTime.setMode('location');
   refreshRioTimeLabels();
   const link = document.getElementById('currentsNav');
@@ -92,76 +90,37 @@ function refreshRioLocation() {
   }
   const nowStatus = document.getElementById('fcRioNowStatus');
   nowStatus.hidden = !inRio;
-  nowStatus.textContent = inRio ? 'Checking coastal wind references…' : '';
-  document.getElementById('rioBuoyPanel').hidden = !inRio;
-  renderRioBuoys();
+  nowStatus.textContent = inRio ? 'Checking station reports…' : '';
+  const marineKey = document.getElementById('overviewMarineKey');
+  if (marineKey) marineKey.hidden = !inRio;
+  renderNowStations(_forecastValidation);
   if (inRio) {
     refreshRioObservations();
     if (typeof bfRaceSelectionChanged === 'function') bfRaceSelectionChanged();
   }
 }
 
-function renderRioBuoys(buoys) {
-  const links = document.getElementById('rioBuoyLinks');
-  if (!links) return;
-  links.replaceChildren();
-  const sources = buoys?.length ? buoys : [
-    { name: 'SiMCosta', source_url: 'https://www.simcosta.furg.br/' },
-    { name: 'PortosRio station map', source_url: 'https://sma.portosrio.gov.br/' },
-  ];
-  for (const buoy of sources) {
-    const item = document.createElement('article');
-    item.className = 'rio-marine-station';
-    const link = document.createElement('a');
-    link.href = buoy.source_url;
-    link.className = 'workspace-link';
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
-    link.textContent = `${buoy.name} ↗`;
-    item.append(link);
-    const readings = [
-      ['Wind', buoy.wind_time_utc, [
-        Number.isFinite(buoy.wind_speed_kt) ? `${buoy.wind_speed_kt.toFixed(1)} kt` : '',
-        Number.isFinite(buoy.wind_direction_deg) ? `${Math.round(buoy.wind_direction_deg)}°` : '',
-        Number.isFinite(buoy.gust_kt) ? `gust ${buoy.gust_kt.toFixed(1)} kt` : '',
-      ]],
-      ['Waves', buoy.wave_time_utc, [
-        Number.isFinite(buoy.wave_height_m) ? `Hs ${buoy.wave_height_m.toFixed(2)} m` : '',
-        Number.isFinite(buoy.wave_period_s) ? `Tp ${buoy.wave_period_s.toFixed(1)} s` : '',
-        Number.isFinite(buoy.wave_direction_deg) ? `from ${Math.round(buoy.wave_direction_deg)}°` : '',
-      ]],
-      ['Swell', buoy.swell_time_utc || buoy.wave_time_utc, [
-        Number.isFinite(buoy.swell_height_m) ? `Hs ${buoy.swell_height_m.toFixed(2)} m` : '',
-        Number.isFinite(buoy.swell_period_s) ? `Tp ${buoy.swell_period_s.toFixed(1)} s` : '',
-        Number.isFinite(buoy.swell_direction_deg) ? `from ${Math.round(buoy.swell_direction_deg)}°` : '',
-      ]],
-    ];
-    let hasReading = false;
-    for (const [name, time, values] of readings) {
-      const valid = values.filter(Boolean);
-      if (!time || !valid.length) continue;
-      hasReading = true;
-      const line = document.createElement('p');
-      line.textContent = `${name} · ${valid.join(' · ')}`;
-      const age = document.createElement('small');
-      const stale = Date.now() - Date.parse(time) > 90 * 60000;
-      age.classList.toggle('is-stale', stale);
-      age.textContent = `${appTime.format(time)} · ${fcAge(time)}${stale ? ' · stale' : ''}`;
-      item.append(line, age);
-    }
-    if (!hasReading) {
-      const state = document.createElement('small');
-      state.textContent = 'See the provider for measurements and station status.';
-      item.append(state);
-    }
-    if (buoy.archive_url) {
-      const archive = link.cloneNode();
-      archive.href = buoy.archive_url;
-      archive.textContent = `${buoy.archive_label} ↗`;
-      item.append(archive);
-    }
-    links.append(item);
-  }
+function rioBuoyReadings(buoy) {
+  return [
+    ['Wind', 'wind', buoy.wind_time_utc, [
+      Number.isFinite(buoy.wind_speed_kt) ? `${buoy.wind_speed_kt.toFixed(1)} kt` : '',
+      Number.isFinite(buoy.wind_direction_deg) ? `${Math.round(buoy.wind_direction_deg) % 360}°` : '',
+      Number.isFinite(buoy.gust_kt) ? `gust ${buoy.gust_kt.toFixed(1)} kt` : '',
+    ]],
+    ['Waves', 'wave', buoy.wave_time_utc, [
+      Number.isFinite(buoy.wave_height_m) ? `Hs ${buoy.wave_height_m.toFixed(2)} m` : '',
+      Number.isFinite(buoy.wave_period_s) ? `Tp ${buoy.wave_period_s.toFixed(1)} s` : '',
+      Number.isFinite(buoy.wave_direction_deg) ? `from ${Math.round(buoy.wave_direction_deg) % 360}°` : '',
+    ]],
+    ['Swell', 'swell', buoy.swell_time_utc, [
+      Number.isFinite(buoy.swell_height_m) ? `Hs ${buoy.swell_height_m.toFixed(2)} m` : '',
+      Number.isFinite(buoy.swell_period_s) ? `Tp ${buoy.swell_period_s.toFixed(1)} s` : '',
+      Number.isFinite(buoy.swell_direction_deg) ? `from ${Math.round(buoy.swell_direction_deg) % 360}°` : '',
+    ]],
+  ].map(([name, group, time, values]) => ({
+    name, time, values: values.filter(Boolean),
+    stale: buoy[`${group}_status`] === 'stale' || Date.now() - Date.parse(time) > 2 * 3_600_000,
+  })).filter(reading => reading.time && reading.values.length);
 }
 
 function currentRioObservationPoints() {
@@ -181,15 +140,15 @@ async function refreshRioObservations() {
     const data = await response.json();
     if (version !== locationSelectionVersion || !rioPointSelected()) return;
     rioObservationData = data;
-    renderRioBuoys(data.buoys);
+    globalThis.overviewMap?.renderCoastal(data);
     const freshCount = (data.observation_points || []).filter(p =>
       Date.now() - Date.parse(p.time_utc) <= (data.fresh_for_minutes || 90) * 60000).length;
-    status.textContent = freshCount ? 'Airport wind · coastal reference only'
-      : 'No recent airport reports · last available reports are marked when shown.';
+    status.textContent = freshCount ? ''
+      : 'The live airport feed returned no recent reports within the selected radius.';
     renderNowStations(_forecastValidation);
   } catch (_) {
     if (version !== locationSelectionVersion || !rioPointSelected()) return;
-    status.textContent = 'Coastal observations unavailable · showing any previously received reports.';
+    status.textContent = 'Station refresh failed. Last available reports are shown.';
     renderNowStations(_forecastValidation);
   } finally {
     if (rioObservationPending === version) rioObservationPending = null;
@@ -364,7 +323,7 @@ document.getElementById('rioTimeZone')?.addEventListener('change', e => {
   appTime.setMode(e.target.value);
   refreshRioTimeLabels();
   renderRioForecast();
-  renderRioBuoys(rioObservationData?.buoys);
+  if (!forecastData) renderNowStations(_forecastValidation);
   if (typeof fcRefreshTimeLabels === 'function') fcRefreshTimeLabels();
   if (typeof bfRefreshTimeLabels === 'function') bfRefreshTimeLabels();
   if (typeof bfRenderPressureCharts === 'function' && !forecastData) bfRaceSelectionChanged();
@@ -936,6 +895,7 @@ function renderValidationResult(data, {loadForecast = true, updateNow = true} = 
       )
       .addTo(obsLayer);
   });
+  globalThis.overviewMap?.renderValidation(data);
 
   // ── charts ──
   latestSeries = data.time_series || [];

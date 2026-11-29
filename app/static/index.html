@@ -4,7 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Wind Validation</title>
-  <link rel="stylesheet" href="/static/styles.css?v=45" />
+  <link rel="stylesheet" href="/static/styles.css?v=46" />
+  <link rel="stylesheet" href="/static/overview_imagery.css?v=1" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin=""/>
 </head>
 <body>
@@ -90,7 +91,7 @@
       <div id="meta" class="meta-block"></div>
       </details>
 
-      <div class="sidebar-map-wrap">
+      <div id="sidebarMapHome" class="sidebar-map-wrap">
         <div id="map"></div>
         <div class="map-legend">
           <svg width="20" height="20" style="vertical-align:middle;overflow:visible" xmlns="http://www.w3.org/2000/svg"><g transform="rotate(180,10,10)"><line x1="10" y1="10" x2="10" y2="1" stroke="#16a34a" stroke-width="1.5" stroke-linecap="round"/><line x1="10" y1="1" x2="16" y2="3.5" stroke="#16a34a" stroke-width="1.5"/><circle cx="10" cy="10" r="2.5" fill="#16a34a"/></g></svg>
@@ -219,28 +220,44 @@
             <button id="fcViewWeather" type="button" role="tab" data-forecast-view="weather" aria-controls="fcWeather" aria-selected="false" tabindex="-1">Weather report</button>
           </div>
           <section id="fcOverview" role="tabpanel" aria-labelledby="fcViewOverview" data-forecast-panel="overview">
-          <section class="fc-now" aria-labelledby="fcNowHeading">
-            <div class="fc-section-heading"><h2 id="fcNowHeading">Now</h2><span id="fcNowTimeLabel">Observed wind · local time</span></div>
-            <p id="fcRioNowStatus" class="fc-status" role="status" hidden></p>
-            <div id="fcNowStations" class="fc-now-stations"><p class="fc-empty">Observations will appear when a location is ready.</p></div>
-          </section>
+            <div class="overview-map-grid">
+              <section class="overview-map-panel" aria-labelledby="overviewMapHeading">
+                <div class="fc-section-heading"><h2 id="overviewMapHeading">Wind map</h2><span>Click the map to choose a forecast point</span></div>
+                <div id="fcOverviewMapHost" class="overview-map-host"></div>
+                <div class="overview-map-key" aria-label="Map legend">
+                  <span class="overview-key-forecast">Forecast at pin</span>
+                  <span class="overview-key-marine" id="overviewMarineKey" hidden>Coastal station</span>
+                  <span class="overview-key-station">Observed wind</span>
+                </div>
+              </section>
+              <section id="overviewImagery" aria-labelledby="overviewImageryHeading" hidden></section>
+            </div>
+
+            <section class="overview-forecast" aria-labelledby="overviewForecastHeading">
+              <div class="fc-section-heading">
+                <div><h2 id="overviewForecastHeading">Forecast at the pin</h2><p class="fc-status" id="overviewForecastSource"></p></div>
+                <a class="workspace-link" href="#forecast" id="fcExploreCharts">Detailed forecast &rarr;</a>
+              </div>
+              <div id="overviewForecastHours" class="overview-forecast-hours"><p class="fc-empty">Load a forecast for the selected point.</p></div>
+            </section>
+
+            <section class="overview-observations" aria-labelledby="fcNowHeading">
+              <div class="fc-section-heading">
+                <h2 id="fcNowHeading">Observations</h2><span id="fcNowTimeLabel">Observed wind · local time</span>
+              </div>
+              <p id="fcRioNowStatus" class="fc-status" role="status" hidden></p>
+              <div id="fcNowStations" class="fc-now-stations"><p class="fc-empty">Observations will appear when a location is ready.</p></div>
+            </section>
 
           <section id="rioRaceForecast" class="panel rio-race-forecast" aria-labelledby="rioRaceForecastTitle" hidden>
             <div class="fc-section-heading"><h2 id="rioRaceForecastTitle">Race window</h2></div>
             <div id="rioRaceForecastContent"></div>
           </section>
-          <section id="rioBuoyPanel" class="rio-race-forecast" aria-labelledby="rioBuoyHeading" hidden>
-            <div class="fc-section-heading"><h2 id="rioBuoyHeading">Coastal observations</h2><span>Wind and waves outside the race area</span></div>
-            <div id="rioBuoyLinks" class="rio-marine-stations"></div>
-          </section>
-
-
-          <section class="fc-changes" aria-labelledby="fcChangesHeading">
-            <div class="fc-section-heading"><h2 id="fcChangesHeading">What changed?</h2></div>
+          <details class="fc-changes overview-changes">
+            <summary id="fcChangesHeading">Changes since the previous forecast</summary>
             <p id="fcBiasSummary" class="fc-bias-summary">Current correction is assessed separately from the analysis history.</p>
             <div id="fcRunComparison"><p class="fc-empty">Follow a saved location to build a history of forecasts.</p></div>
-          </section>
-            <a class="workspace-link" href="#" id="fcExploreCharts">Explore the forecast &amp; ensembles &rarr;</a>
+          </details>
           </section>
           <section id="fcCharts" role="tabpanel" aria-labelledby="fcViewCharts" data-forecast-panel="charts" hidden>
             <div class="fc-chart-toolbar"><label>Show<select id="fcChartView">
@@ -428,11 +445,15 @@
               <div class="bf-primary-actions">
                 <button id="bfArchiveBtn" class="btn-secondary" type="button">Save online</button>
                 <button id="bfPrintCrewBtn" type="button">Print crew report</button>
-                <button id="bfPrintBtn" class="btn-secondary" type="button">Print full report</button>
+                <label id="bfSatelliteCrewOption" class="bf-include-label" hidden>
+                  <input type="checkbox" id="bfSatelliteIncludeCrew">
+                  <span>Satellite in crew report</span>
+                </label>
               </div>
             </div>
             <details class="bf-options"><summary>Report options <span>Models, maps &amp; export</span></summary>
               <div class="bf-btn-group">
+              <button id="bfPrintBtn" class="btn-secondary" type="button">Print full report</button>
               <button id="bfWindmapBtn" class="btn-secondary" title="Generate animated wind map GIF">Wind Map GIF</button>
               <span id="bfWindmapAvailability" class="fc-status" hidden>Native wind maps require a matching GRIB upload in Rio.</span>
               <label class="bf-include-label" title="Embed wind map snapshots in the printed report">
@@ -487,11 +508,20 @@
             </div>
 
             <div id="bfSynopticHome">
-              <div class="panel bf-section" id="bfSynopticSection">
-                <div class="fc-chart-title">1 &middot; Synoptic Overview <span id="bfPressureMeta" class="bf-inline-meta"></span></div>
-                <div id="bfPressureGrid" class="bf-pressure-grid"></div>
-                <div id="bfPressureLinks" class="rio-source-links"></div>
-                <textarea id="bfSynoptic" class="bf-notes bf-step-notes" placeholder="Big picture: highs/lows and drivers, fronts, evolution over the race window..."></textarea>
+              <div class="panel bf-section bf-synoptic-layout" id="bfSynopticSection">
+                <div class="bf-synoptic-chart">
+                  <div class="fc-chart-title">Synoptic analysis <span id="bfPressureMeta" class="bf-inline-meta"></span></div>
+                  <div id="bfPressureGrid" class="bf-pressure-grid"></div>
+                  <details id="bfPressureSourceDetails" class="bf-chart-sources" hidden>
+                    <summary>Chart sources</summary>
+                    <div id="bfPressureLinks" class="rio-source-links"></div>
+                  </details>
+                  <textarea id="bfSynoptic" class="bf-notes bf-step-notes" placeholder="Big picture: highs/lows and drivers, fronts, evolution over the race window..."></textarea>
+                </div>
+                <section id="bfSatelliteSection" hidden>
+                  <div class="fc-chart-title">GOES-19 satellite</div>
+                  <div id="bfSatelliteFrame"></div>
+                </section>
               </div>
             </div>
 
@@ -582,11 +612,13 @@
   <script src="https://cdn.plot.ly/plotly-2.35.0.min.js"></script>
   <script src="/static/timezone.js?v=1"></script>
   <script src="/static/rio.js?v=1"></script>
-  <script src="/static/app.js?v=47"></script>
-  <script src="/static/forecast.js?v=50"></script>
+  <script src="/static/overview_imagery.js?v=1"></script>
+  <script src="/static/app.js?v=48"></script>
+  <script src="/static/overview_map.js?v=1"></script>
+  <script src="/static/forecast.js?v=51"></script>
   <script src="/static/weather.js?v=32"></script>
-  <script src="/static/briefing.js?v=44"></script>
-  <script src="/static/forecast_workspace.js?v=1"></script>
-  <script src="/static/navigation.js?v=1"></script>
+  <script src="/static/briefing.js?v=45"></script>
+  <script src="/static/forecast_workspace.js?v=2"></script>
+  <script src="/static/navigation.js?v=2"></script>
 </body>
 </html>

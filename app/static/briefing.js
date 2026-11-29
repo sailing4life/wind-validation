@@ -692,7 +692,8 @@ function bfSourceUrl(input) {
 }
 
 function bfPressureCaption(chart) {
-  const product = chart.kind === 'analysis' || chart.step_h === 0 ? 'Surface analysis' : `Forecast T+${chart.step_h}h`;
+  const analysis = chart.source === 'Brazilian Navy CHM' ? 'Surface analysis · pressure and fronts' : 'Surface analysis';
+  const product = chart.kind === 'analysis' || chart.step_h === 0 ? analysis : `Forecast T+${chart.step_h}h`;
   const time = chart.valid_utc ? ` · ${bfFmt(chart.valid_utc)} (${appTime.label()})` : '';
   return `${product}${time}`;
 }
@@ -701,6 +702,7 @@ function bfPressureSources(payload) {
   if (payload?.region !== 'rio' && !bfRegionIsRio()) return [];
   return [
     ['Brazilian Navy analysis', payload?.source_url || 'https://www.marinha.mil.br/chm/dados-do-smm-cartas-sinoticas/cartas-sinoticas'],
+    ['CHM front and chart symbols', 'https://www.marinha.mil.br/chm/sites/www.marinha.mil.br.chm/files/chm_simbologia.pdf'],
     ['ECMWF pressure forecast', payload?.forecast?.url],
     ['Alerta Rio radar', payload?.radar?.url || 'https://dashboardradar.cor.rio/'],
     ['GOES-19 satellite', payload?.satellite?.url],
@@ -750,8 +752,11 @@ function bfRenderPressureCharts() {
   if (!grid) return;
   const payload = bfPressurePayload();
   const links = document.getElementById('bfPressureLinks');
+  const sources = bfPressureSources(payload);
+  const sourceDetails = document.getElementById('bfPressureSourceDetails');
+  if (sourceDetails) sourceDetails.hidden = !sources.length;
   links?.replaceChildren();
-  bfPressureSources(payload).forEach(([name, url]) => {
+  sources.forEach(([name, url]) => {
     const link = document.createElement('a');
     link.textContent = `${name} ↗`;
     link.href = bfSourceUrl(url);
@@ -781,6 +786,46 @@ function bfRenderPressureCharts() {
     fig.append(img, cap);
     grid.appendChild(fig);
   });
+}
+
+const BF_SATELLITE_CAPTION = 'Latest GOES-19 GeoColor · NOAA · image time in UTC';
+
+function bfSatelliteUrl() {
+  return bfSourceUrl(`/api/overview/satellite?v=${Math.floor(Date.now() / 600000)}`);
+}
+
+function bfRenderRioSatellite() {
+  const section = document.getElementById('bfSatelliteSection');
+  if (!section) return;
+  const visible = bfRegionIsRio();
+  section.hidden = !visible;
+  const crewOption = document.getElementById('bfSatelliteCrewOption');
+  if (crewOption) crewOption.hidden = !visible;
+  if (!visible) return;
+
+  const frame = document.getElementById('bfSatelliteFrame');
+  if (!frame) return;
+  const url = bfSatelliteUrl();
+  if (frame.dataset.imageUrl === url) return;
+  frame.dataset.imageUrl = url;
+
+  const picture = document.createElement('figure');
+  picture.style.margin = '0';
+  const image = document.createElement('img');
+  image.alt = 'GOES-19 GeoColor satellite image over southern South America';
+  image.loading = 'lazy';
+  image.decoding = 'async';
+  const caption = document.createElement('figcaption');
+  caption.className = 'bf-inline-meta';
+  caption.textContent = BF_SATELLITE_CAPTION;
+  image.addEventListener('error', () => {
+    image.remove();
+    caption.textContent = 'Satellite image unavailable.';
+  }, {once: true});
+  bfMakeImageExpandable(image, caption.textContent);
+  image.src = url;
+  picture.append(image, caption);
+  frame.replaceChildren(picture);
 }
 
 // ── 2 · Gradient wind (925 hPa) ─────────────────────────────────────────────────
@@ -1124,6 +1169,7 @@ function bfRerender() {
   const frames = bfCachedWindmapFrames();
   if (frames.length) _bfRenderWindmapFrames(frames);
   bfRenderPressureCharts();
+  bfRenderRioSatellite();
   bfRenderGradientChart();
   bfRenderSkyChart();
   bfRenderWavesChart();
@@ -1183,6 +1229,7 @@ function bfPlaceSynopticSection(ready) {
   (showFallback ? fallback : document.getElementById('bfSynopticHome')).append(section);
   (showFallback ? fallback : document.getElementById('bfCurrentHome')).append(current);
   document.getElementById('bfSynoptic').hidden = !ready;
+  bfRenderRioSatellite();
   if (showFallback) {
     bfRenderPressureCharts();
     bfFetchPressureCharts().then(bfRenderPressureCharts);
@@ -1534,7 +1581,7 @@ function bfRestoreEnsembleHidden() {
   if (row2) row2.style.display = 'none';
 }
 
-// crew=true → one-pager: header, summary bullets, wind chart, hourly table, wind maps.
+// crew=true → concise report with the basic forecast and optional imagery.
 // crew=false → full briefing with every section in framework order.
 async function bfExportPrint(crew) {
   const btn = document.getElementById(crew ? 'bfPrintCrewBtn' : 'bfPrintBtn');
@@ -1599,6 +1646,8 @@ async function bfExportPrint(crew) {
     `<a href="${bfEscapeHtml(bfSourceUrl(url))}">${bfEscapeHtml(name)}</a>`).join(' · ');
   const tideData = bfRegionIsRio() ? await bfGetCurrentData().catch(() => null) : null;
   const tideText = bfTideText(tideData);
+  const includeSatellite = bfRegionIsRio() && (!crew || document.getElementById('bfSatelliteIncludeCrew')?.checked);
+  const satelliteUrl = includeSatellite ? bfSatelliteUrl() : '';
 
   // Wind maps: full follows the checkbox; crew includes them whenever frames are loaded
   const includeWindmaps = crew
@@ -1665,6 +1714,13 @@ body{font-family:"Segoe UI",Arial,sans-serif;color:#0f172a}
   padding-bottom:4px;
 }
 img{width:100%;display:block;border-radius:6px}
+.satellite-image img{max-height:90mm;object-fit:contain}
+.satellite-caption{margin-top:5px;color:#475569;font-size:9px}
+.crew-report{gap:4mm}
+@media print{
+  html,body{background:#fff}
+  .crew-report{padding:0}
+}
 .table-wrap{overflow:visible}
 table{width:100%;border-collapse:collapse;font-size:10px}
 th,td{border-bottom:1px solid #e2e8f0;padding:4px 5px;text-align:right;vertical-align:top}
@@ -1674,7 +1730,7 @@ tr{page-break-inside:avoid}
 td[style*="background"]{background-clip:padding-box}
 .footer{font-size:10px;color:#64748b;border-top:1px solid #e2e8f0;padding-top:6px}
 </style></head><body>
-<div class="doc">
+<div class="doc${crew ? ' crew-report' : ''}">
   <div class="head">
     <h1 class="title">${bfEscapeHtml(title)}</h1>
     <div class="sub">${bfEscapeHtml(subtitle)}</div>
@@ -1704,6 +1760,12 @@ td[style*="background"]{background-clip:padding-box}
     <div class="table-wrap">${tableHtml}</div>
   </div>` : ''}
   ${tideText.length ? `<div class="section"><div class="label">Ilha Fiscal tide · ${bfEscapeHtml(appTime.label())}</div><div>${tideText.map(bfEscapeHtml).join(' &nbsp; / &nbsp; ')}</div></div>` : ''}
+  ${satelliteUrl ? `
+  <div class="section satellite-image">
+    <div class="label">Satellite</div>
+    <img src="${bfEscapeHtml(satelliteUrl)}" alt="GOES-19 GeoColor satellite image over southern South America" />
+    <div class="satellite-caption">${bfEscapeHtml(BF_SATELLITE_CAPTION)}</div>
+  </div>` : ''}
   ${ensTwsImg ? `<div class="section"><div class="label">${crew ? 'Ensemble TWS' : '3 · Ensemble TWS'}</div><img src="${ensTwsImg}" alt="Ensemble TWS" /></div>` : ''}
   ${ensTwdImg ? `<div class="section"><div class="label">${crew ? 'Ensemble TWD' : '3 · Ensemble TWD'}</div><img src="${ensTwdImg}" alt="Ensemble TWD" /></div>` : ''}
   ${epsTwsImg ? `<div class="section"><div class="label">${crew ? 'ICON-EPS TWS Uncertainty' : '3 · ICON-EPS TWS Uncertainty'}</div><img src="${epsTwsImg}" alt="ICON-EPS TWS" /></div>` : ''}
@@ -1738,13 +1800,13 @@ td[style*="background"]{background-clip:padding-box}
 
   win.document.open();
   win.document.write(html);
-  win.document.close();
   win.onload = () => {
     setTimeout(() => {
       win.focus();
       win.print();
     }, 350);
   };
+  win.document.close();
 
   btn.disabled = false;
   btn.textContent = origLabel;
@@ -1997,6 +2059,7 @@ function bfBuildPayload() {
     gradient_notes:   document.getElementById('bfGradientNotes')?.value ?? '',
     scenarios:        document.getElementById('bfScenarios')?.value ?? '',
     confidence_notes: document.getElementById('bfConfidenceNotes')?.value ?? '',
+    include_satellite_crew: !!document.getElementById('bfSatelliteIncludeCrew')?.checked,
     ensembleData: _ensembleData ?? null,
     forecastData,
   };
@@ -2070,6 +2133,8 @@ function bfApplyPayload(payload) {
   if (payload.gradient_notes   != null) document.getElementById('bfGradientNotes').value    = payload.gradient_notes;
   if (payload.scenarios        != null) document.getElementById('bfScenarios').value        = payload.scenarios;
   if (payload.confidence_notes != null) document.getElementById('bfConfidenceNotes').value  = payload.confidence_notes;
+  const crewSatellite = document.getElementById('bfSatelliteIncludeCrew');
+  if (crewSatellite) crewSatellite.checked = payload.include_satellite_crew === true;
 
   // Switch to briefing tab and render
   document.querySelector('.tab[data-tab="briefing"]')?.click();

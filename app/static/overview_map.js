@@ -1,0 +1,405 @@
+/* One Leaflet instance serves the forecast overview and the analysis sidebar. */
+globalThis.overviewMap = (() => {
+  const container = map.getContainer();
+  const observations = L.layerGroup();
+  const stationMarkers = new Map();
+  const weatherNames = {METAR_SBRJ: 'Santos Dumont', METAR_SBGL: 'Galeão'};
+  const modelNames = {ecmwf_global: 'ECMWF IFS', gfs_global: 'GFS', icon_global: 'ICON Global'};
+  let onOverview = false;
+  let currentLocation = null;
+  let forecastMarker = null;
+  let chosenHour = null;
+  let forecast = null;
+  let validation = null;
+  let coastal = null;
+  let layoutFrame = 0;
+  let radar = null;
+
+  function resizeMap() {
+    if (layoutFrame) return;
+    layoutFrame = requestAnimationFrame(() => {
+      layoutFrame = 0;
+      if (container.clientWidth && container.clientHeight) map.invalidateSize({animate: false});
+    });
+  }
+
+  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(resizeMap).observe(container);
+
+  function sync() {
+    const forecastTab = document.getElementById('tab-forecast');
+    const overview = document.getElementById('fcOverview');
+    const home = document.getElementById('sidebarMapHome');
+    const host = document.getElementById('fcOverviewMapHost');
+    if (!home || !host) return;
+    onOverview = forecastTab?.classList.contains('active') && !overview?.hidden;
+    if (onOverview) {
+      if (container.parentElement !== host) host.append(container);
+      home.hidden = true;
+      map.removeLayer(stationLayer);
+      map.removeLayer(obsLayer);
+      map.addLayer(observations);
+      if (radar) map.addLayer(radar.layer);
+    } else {
+      if (container.parentElement !== home) home.prepend(container);
+      home.hidden = false;
+      map.removeLayer(observations);
+      map.addLayer(stationLayer);
+      map.addLayer(obsLayer);
+      if (radar) map.removeLayer(radar.layer);
+    }
+    resizeMap();
+  }
+
+  function setRadar(frame) {
+    const key = frame?.image_url;
+    if (key && radar?.key === key) return radar.done;
+    if (radar) {
+      map.removeLayer(radar.layer);
+      radar.finish(false);
+      radar = null;
+    }
+    if (!key || !frame.bounds) return Promise.resolve(false);
+    const layer = L.imageOverlay(key, frame.bounds, {opacity: 0.62, interactive: false, zIndex: 180});
+    let finish;
+    const done = new Promise(resolve => { finish = resolve; });
+    layer.once('load', () => finish(true));
+    layer.once('error', () => finish(false));
+    radar = {key, layer, done, finish};
+    if (onOverview) map.addLayer(layer);
+    return done;
+  }
+
+  function pointCoordinates(item) {
+    return Number.isFinite(item?.lat) && Number.isFinite(item?.lon) ? [item.lat, item.lon] : null;
+  }
+
+  function windSpeed(ms) {
+    return Number.isFinite(ms) ? ms * 1.943844 : null;
+  }
+
+  function degrees(value) {
+    return Math.round((value % 360 + 360) % 360) % 360;
+  }
+
+  function windText(speed, direction, gust) {
+    return [
+      Number.isFinite(speed) ? `${speed.toFixed(1)} kt` : '',
+      Number.isFinite(direction) ? `from ${degrees(direction)}°` : '',
+      Number.isFinite(gust) ? `gust ${gust.toFixed(1)} kt` : '',
+    ].filter(Boolean).join(' · ');
+  }
+
+  function icon(kind, label, direction, status = '') {
+    const badge = document.createElement('div');
+    badge.className = `overview-map-badge overview-map-badge--${kind}${status ? ` is-${status}` : ''}`;
+    const glyph = document.createElement('span');
+    glyph.className = 'overview-map-glyph';
+    glyph.textContent = Number.isFinite(direction) ? '↑' : {forecast: '◆', coastal: '●', airport: '▲', station: '●'}[kind];
+    if (Number.isFinite(direction)) glyph.style.transform = `rotate(${degrees(direction + 180)}deg)`;
+    badge.append(glyph);
+    if (label) {
+      const value = document.createElement('span');
+      value.className = 'overview-map-value';
+      value.textContent = label;
+      badge.append(value);
+    }
+    return L.divIcon({className: 'overview-map-icon', html: badge, iconSize: [24, 24], iconAnchor: [12, 12], popupAnchor: [0, -14]});
+  }
+
+  function popup(title, detail = '') {
+    const body = document.createElement('div');
+    body.className = 'overview-map-popup';
+    const heading = document.createElement('strong');
+    heading.textContent = title;
+    body.append(heading);
+    if (detail) appendLine(body, detail, 'small');
+    return body;
+  }
+
+  function appendLine(body, value, element = 'p') {
+    const line = document.createElement(element);
+    line.textContent = value;
+    body.append(line);
+  }
+
+  function addProvider(body, sourceUrl, label = 'Station source ↗') {
+    if (!sourceUrl?.startsWith('https://')) return;
+    const source = document.createElement('a');
+    source.href = sourceUrl;
+    source.target = '_blank';
+    source.rel = 'noopener noreferrer';
+    source.textContent = label;
+    body.append(source);
+  }
+
+  function addObservationMarker(id, coords, markerIcon, name, body) {
+    const marker = L.marker(coords, {icon: markerIcon, title: name, keyboard: true})
+      .bindPopup(body, {maxWidth: 240})
+      .addTo(observations);
+    stationMarkers.set(id, marker);
+  }
+
+  function observationRows(evidence) {
+    const newest = new Map();
+    const stations = new Map((evidence?.stations_used || []).map(station => [station.station_id, station]));
+    for (const point of [...(evidence?.observation_points || []), ...(coastal?.observation_points || [])]) {
+      const prior = newest.get(point.station_id);
+      if (!prior || Date.parse(point.time_utc) > Date.parse(prior.time_utc)) newest.set(point.station_id, point);
+    }
+    const ids = [...new Set([...newest.keys(), ...stations.keys()])];
+    const rows = ids.map(id => {
+      const point = newest.get(id);
+      const station = stations.get(id);
+      const airport = point?.station_type === 'airport' || station?.station_type === 'airport' || !!weatherNames[id];
+      const maxAge = airport ? coastal?.fresh_for_minutes || 90 : 180;
+      const speed = windSpeed(point?.ws_ms);
+      const direction = point?.wd_deg;
+      const text = windText(speed, direction, windSpeed(point?.gust_ms));
+      return {
+        id, name: station?.name || weatherNames[id] || id,
+        kind: airport ? 'airport' : 'station', coords: pointCoordinates(point) || pointCoordinates(station),
+        detail: airport ? 'Airport wind reference' : 'Wind observation', provider: point?.source || station?.source,
+        referenceOnly: airport || point?.context_only || station?.context_only,
+        sensorTypes: ['wind'], speed, direction,
+        readings: text && point?.time_utc ? [{
+          name: 'Wind', time: point.time_utc, values: [text], stale: Date.now() - Date.parse(point.time_utc) > maxAge * 60_000,
+        }] : [],
+      };
+    });
+
+    for (const station of coastal?.buoys || []) {
+      rows.push({
+        id: station.id, name: station.name, kind: 'coastal', coords: pointCoordinates(station),
+        detail: station.exposure || 'Coastal reference', provider: station.source, sourceUrl: station.source_url,
+        archiveUrl: station.archive_url, archiveLabel: station.archive_label, referenceOnly: true,
+        sensorTypes: station.observes || [], readings: rioBuoyReadings(station), sourceOnly: station.status === 'source_link',
+        speed: station.wind_speed_kt, direction: station.wind_direction_deg, waveHeight: station.wave_height_m,
+      });
+    }
+    return rows;
+  }
+
+  function readingAge(reading) {
+    return `${appTime.format(reading.time)} · ${fcAge(reading.time)}${reading.stale ? ' · stale' : ''}`;
+  }
+
+  function renderObservations() {
+    const openId = [...stationMarkers].find(([, marker]) => marker.isPopupOpen())?.[0];
+    observations.clearLayers();
+    stationMarkers.clear();
+    if (!currentLocation) return;
+    for (const row of observationRows(validation)) {
+      if (!row.coords) continue;
+      const body = popup(row.name, row.detail);
+      for (const reading of row.readings) {
+        appendLine(body, `${reading.name} · ${reading.values.join(' · ')}`);
+        appendLine(body, readingAge(reading), 'small');
+      }
+      if (!row.readings.length) appendLine(body, row.sourceOnly ? 'Check the provider for readings.' : 'No report in the loaded window.', 'small');
+      if (row.provider) appendLine(body, row.provider, 'small');
+      addProvider(body, row.sourceUrl);
+      const wind = row.readings.find(reading => reading.name === 'Wind');
+      const waves = row.readings.find(reading => reading.name === 'Waves');
+      const value = wind && Number.isFinite(row.speed) ? `${row.speed.toFixed(1)} kt`
+        : waves && Number.isFinite(row.waveHeight) ? `${row.waveHeight.toFixed(2)} m` : '';
+      const status = (wind || waves)?.stale ? 'stale' : row.readings.length ? '' : 'unavailable';
+      addObservationMarker(row.id, row.coords,
+        icon(row.kind, value, wind ? row.direction : null, status), row.name, body);
+    }
+    if (onOverview && openId) stationMarkers.get(openId)?.openPopup();
+  }
+
+  function observationCell(readings, hasSensor, label) {
+    const cell = document.createElement('td');
+    for (const reading of readings) {
+      appendLine(cell, `${reading.name === 'Wind' ? '' : `${reading.name} · `}${reading.values.join(' · ')}`);
+    }
+    if (!readings.length) {
+      cell.textContent = hasSensor ? 'No report' : '—';
+      cell.className = 'overview-observation-missing';
+      if (!hasSensor) cell.setAttribute('aria-label', `${label} sensor not available`);
+    }
+    return cell;
+  }
+
+  function renderTable(evidence) {
+    if (!rioPointSelected()) return false;
+    const host = document.getElementById('fcNowStations');
+    if (!host) return false;
+    host.replaceChildren();
+    const latest = row => Math.max(0, ...row.readings.map(reading => Date.parse(reading.time) || 0));
+    const rows = observationRows(evidence).sort((a, b) => latest(b) - latest(a));
+    if (!rows.length) {
+      const empty = document.createElement('p');
+      empty.className = 'fc-empty';
+      empty.textContent = coastal ? 'No station reports available in this area.' : 'Station reports have not loaded.';
+      host.append(empty);
+      return true;
+    }
+    const wrap = document.createElement('div');
+    wrap.className = 'overview-observation-scroll';
+    const table = document.createElement('table');
+    table.className = 'overview-observation-table';
+    table.setAttribute('aria-label', 'Wind, wave and swell observations');
+    const headers = document.createElement('thead');
+    const headingRow = document.createElement('tr');
+    for (const label of ['Station', 'Wind', 'Waves / swell', 'Last report']) {
+      const heading = document.createElement('th');
+      heading.textContent = label;
+      heading.scope = 'col';
+      headingRow.append(heading);
+    }
+    headers.append(headingRow);
+    const body = document.createElement('tbody');
+    for (const row of rows) {
+      const line = document.createElement('tr');
+      const station = document.createElement('th');
+      station.scope = 'row';
+      const title = document.createElement(row.coords ? 'button' : 'span');
+      title.textContent = row.name;
+      if (row.coords) {
+        title.type = 'button';
+        title.className = 'overview-station-focus';
+        title.setAttribute('aria-label', `Show ${row.name} on map`);
+        title.addEventListener('click', () => focusStation(row.id));
+      }
+      station.append(title);
+      appendLine(station, row.detail, 'small');
+      addProvider(station, row.sourceUrl);
+      addProvider(station, row.archiveUrl, row.archiveLabel || 'Archive ↗');
+      if ((evidence?.station_series || []).some(series => series.station_id === row.id && series.points?.length)) {
+        const history = document.createElement('button');
+        history.type = 'button';
+        history.className = 'overview-station-history';
+        history.textContent = 'History ↗';
+        history.setAttribute('aria-label', `Open observation history for ${row.name}`);
+        history.addEventListener('click', () => openForecastStation(row.id));
+        station.append(history);
+      }
+      const wind = row.readings.filter(reading => reading.name === 'Wind');
+      const waves = row.readings.filter(reading => reading.name !== 'Wind');
+      const reports = document.createElement('td');
+      if (row.readings.length) {
+        for (const reading of row.readings) {
+          const age = document.createElement('p');
+          age.textContent = `${row.readings.length > 1 ? `${reading.name} · ` : ''}${readingAge(reading)}`;
+          if (reading.stale) age.className = 'is-stale';
+          reports.append(age);
+        }
+      } else {
+        reports.textContent = row.sourceOnly ? 'Source link only' : 'No recent report';
+        reports.className = 'overview-observation-missing';
+      }
+      line.append(station, observationCell(wind, row.sensorTypes.includes('wind'), 'Wind'),
+        observationCell(waves, row.sensorTypes.some(type => type === 'waves' || type === 'swell'), 'Waves'), reports);
+      body.append(line);
+    }
+    table.append(headers, body);
+    wrap.append(table);
+    host.append(wrap);
+    if (rows.some(row => row.referenceOnly)) {
+      const note = document.createElement('p');
+      note.className = 'overview-observation-note';
+      note.textContent = 'Airport and coastal references are excluded from race-area calibration.';
+      host.append(note);
+    }
+    return true;
+  }
+
+  function pointForecast() {
+    const models = forecast?.models || [];
+    const blend = forecast?.blend?.hours?.length ? forecast.blend : null;
+    const model = blend || models.find(model => model.model_id === forecast.winner_model_id) || models[0];
+    const hours = model?.hours || [];
+    const selected = Date.parse(chosenHour);
+    const firstFuture = hours.find(hour => Date.parse(hour.time_utc) >= Date.now());
+    const current = firstFuture || hours.findLast(hour => Date.now() - Date.parse(hour.time_utc) <= 3_600_000);
+    const hour = chosenHour ? hours.find(hour => Date.parse(hour.time_utc) === selected) : current;
+    if (!hour) return null;
+    return {
+      hour, name: blend ? 'Model blend' : modelNames[model.model_id] || model.model_id,
+      speed: windSpeed(blend ? hour.corrected_ws_ms ?? hour.ws_ms : hour.ws_ms),
+      direction: blend ? hour.corrected_wd_deg ?? hour.wd_deg : hour.wd_deg,
+      gust: windSpeed(blend ? hour.corrected_gust_ms ?? hour.gust_ms : hour.gust_ms),
+    };
+  }
+
+  function renderPoint() {
+    const coords = pointCoordinates(currentLocation);
+    if (!coords) {
+      if (forecastMarker) map.removeLayer(forecastMarker);
+      forecastMarker = null;
+      return;
+    }
+    const next = pointForecast();
+    const body = popup('Forecast at pin', currentLocation.name || `${coords[0].toFixed(4)}, ${coords[1].toFixed(4)}`);
+    if (next) {
+      appendLine(body, windText(next.speed, next.direction, next.gust));
+      appendLine(body, `${next.name} · ${appTime.format(next.hour.time_utc)}`, 'small');
+    } else {
+      appendLine(body, chosenHour ? 'No values at this forecast time.' : 'Load a forecast to show wind at this point.', 'small');
+    }
+    const markerIcon = icon('forecast', next?.speed == null ? '' : `${next.speed.toFixed(1)} kt`, next?.direction);
+    if (forecastMarker) {
+      forecastMarker.setLatLng(coords).setIcon(markerIcon).setPopupContent(body);
+      return;
+    }
+    forecastMarker = L.marker(coords, {icon: markerIcon, title: 'Forecast at pin', zIndexOffset: 500})
+      .bindPopup(body, {maxWidth: 240}).addTo(map);
+  }
+
+  function setLocation(location) {
+    const previous = currentLocation;
+    currentLocation = location;
+    const samePoint = (previous?.lat === location?.lat && previous?.lon === location?.lon && !!previous === !!location);
+    if (!samePoint) {
+      coastal = null;
+      validation = null;
+      forecast = null;
+      chosenHour = null;
+      forecastMarker?.closePopup();
+      const coords = pointCoordinates(location);
+      if (coords && appTime.isRio(location)) map.setView(coords, 12, {animate: false});
+      else if (coords && !map.getBounds().contains(coords)) map.panTo(coords, {animate: false});
+    }
+    renderObservations();
+    renderPoint();
+  }
+
+  function renderForecast(data, evidence) {
+    forecast = data;
+    if (!data) chosenHour = null;
+    validation = evidence || data;
+    renderObservations();
+    renderPoint();
+  }
+
+  function renderCoastal(data) {
+    coastal = data;
+    renderObservations();
+  }
+
+  function renderValidation(data) {
+    validation = data;
+    renderObservations();
+  }
+
+  function focusStation(id) {
+    const marker = stationMarkers.get(id);
+    if (!onOverview || !marker) return false;
+    map.panTo(marker.getLatLng());
+    marker.openPopup();
+    container.scrollIntoView({block: 'nearest'});
+    return true;
+  }
+
+  function setForecastHour(time) {
+    chosenHour = time || null;
+    renderPoint();
+  }
+
+  appTime.onChange(() => { renderPoint(); renderObservations(); });
+  return {sync, setLocation, renderForecast, renderCoastal, renderValidation, focusStation, setForecastHour, setRadar, renderTable};
+})();
+
+globalThis.renderOverviewObservations = globalThis.overviewMap.renderTable;

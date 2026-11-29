@@ -1745,6 +1745,132 @@ a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .rio-marine-station small.is-stale { color: #a75b16; }
 .fc-now-reference:hover { background: transparent; border-color: transparent; }
 #fcRioNowStatus { margin-bottom: 12px; }
+
+.overview-map-grid {
+  --overview-map-height: clamp(340px, 45vh, 480px);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+  padding-top: 20px;
+}
+.overview-map-grid:has(#overviewImagery:not([hidden])) {
+  grid-template-columns: minmax(0, 1.48fr) minmax(0, 1fr);
+}
+.overview-map-panel, #overviewImagery { min-width: 0; }
+.overview-map-host { isolation: isolate; }
+.overview-map-host #map {
+  height: var(--overview-map-height);
+  min-height: 0;
+  aspect-ratio: auto;
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.overview-map-key { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; padding: 10px 0; font-size: 11px; color: var(--ink-muted); }
+.overview-map-key > span::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 6px;
+  vertical-align: 1px;
+  border-radius: 50%;
+  background: var(--key-color);
+}
+.overview-key-forecast { --key-color: #274773; }
+.overview-key-marine { --key-color: #0d706c; }
+.overview-key-station { --key-color: #9c6327; }
+.overview-map-icon { background: none; border: 0; }
+.overview-map-badge {
+  --marker-color: #567153;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 25px;
+  padding: 2px 6px;
+  white-space: nowrap;
+  color: var(--marker-color);
+  background: #fff;
+  border: 1px solid var(--marker-color);
+  border-radius: 5px;
+  box-shadow: 0 1px 4px #162a4033;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.overview-map-badge--forecast { --marker-color: #274773; color: white; background: var(--marker-color); }
+.overview-map-badge--coastal { --marker-color: #0d706c; }
+.overview-map-badge--airport { --marker-color: #9c6327; }
+.overview-map-badge.is-stale { opacity: .65; }
+.overview-map-badge.is-unavailable { --marker-color: #687786; }
+.overview-map-glyph { display: inline-block; font-size: 14px; line-height: 1; }
+.overview-map-popup { min-width: 135px; }
+.overview-map-popup p { margin: 6px 0; }
+.overview-map-popup small { color: var(--ink-muted); }
+
+.overview-forecast, .overview-observations, .overview-changes { margin-top: 18px; padding: 16px 0; border-top: 1px solid var(--line); }
+.overview-forecast .fc-section-heading { margin-bottom: 10px; }
+.overview-forecast .fc-section-heading p { margin: 6px 0 0; }
+.overview-forecast .workspace-link { padding: 0; flex-shrink: 0; }
+.overview-forecast-hours { overflow-x: auto; }
+.overview-hour-grid { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(104px, 1fr); gap: 7px; }
+.overview-hour {
+  display: grid;
+  align-content: start;
+  gap: 5px;
+  text-align: left;
+  padding: 9px 10px;
+  color: var(--ink);
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  font-variant-numeric: tabular-nums;
+}
+.overview-hour:hover { background: #f4f8fc; }
+.overview-hour[aria-pressed="true"] { border-color: #567da7; background: #edf5fc; }
+.overview-hour time, .overview-hour small { color: var(--ink-muted); font-size: 10px; font-weight: 500; }
+.overview-hour strong { font-size: 17px; font-weight: 650; }
+.overview-observations .fc-now-stations { margin: 0 10px 10px; gap: 12px 20px; }
+.overview-observations .fc-now-stations:has(table) { display: block; margin-inline: 0; overflow: auto; }
+.overview-observations table { width: 100%; min-width: 580px; border-collapse: collapse; font-size: 12px; }
+.overview-observations :is(th, td) { text-align: left; padding: 9px 11px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.overview-observations th { color: var(--ink-muted); }
+.overview-observations td small { display: block; margin-top: 3px; color: var(--ink-muted); }
+.overview-observations td p { margin: 0 0 4px; }
+.overview-observations td .is-stale, .overview-observation-missing { color: #81521f; }
+.overview-observation-note { margin: 11px 0 0; color: var(--ink-muted); font-size: 11px; }
+.overview-station-history { margin-left: 8px; }
+.overview-station-focus {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 650;
+  text-align: left;
+}
+.overview-station-focus:hover { background: none; text-decoration: underline; }
+.overview-changes summary { cursor: pointer; font-size: 13px; font-weight: 650; }
+.overview-changes[open] summary { margin-bottom: 12px; }
+.bf-synoptic-layout:has(#bfSatelliteSection:not([hidden])) {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 18px;
+}
+.bf-chart-sources { margin: 8px 0; color: var(--ink-muted); font-size: 11px; }
+.bf-chart-sources summary { cursor: pointer; }
+.bf-synoptic-layout:has(#bfSatelliteSection:not([hidden])) .bf-pressure-grid { grid-template-columns: minmax(0, 1fr); }
+.bf-synoptic-layout .bf-pressure-grid img { max-height: 420px; object-fit: contain; }
+#bfSatelliteFrame img { display: block; width: 100%; height: auto; border-radius: 6px; }
+@media (max-width: 980px) {
+  .overview-map-grid:has(#overviewImagery:not([hidden])) { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 768px) {
+  .overview-map-grid { --overview-map-height: 340px; gap: 15px; padding-top: 15px; }
+  .overview-map-panel .fc-section-heading > span { max-width: 145px; text-align: right; }
+  .bf-synoptic-layout:has(#bfSatelliteSection:not([hidden])) { grid-template-columns: minmax(0, 1fr); }
+}
 @media (max-width: 768px) {
   .rio-controls { margin-inline: 14px; }
   .rio-time-controls .rio-time-zone { margin-left: 0; }
