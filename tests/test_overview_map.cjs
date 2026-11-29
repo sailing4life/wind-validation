@@ -6,7 +6,7 @@ const vm = require('node:vm');
 
 function fixture() {
   const element = (tag = '') => ({
-    tag, children: [], style: {}, hidden: false, clientWidth: 600, clientHeight: 400,
+    tag, children: [], style: {}, events: {}, hidden: false, clientWidth: 600, clientHeight: 400,
     append(...children) {
       this.children.push(...children);
       children.forEach(child => { child.parentElement = this; });
@@ -14,7 +14,8 @@ function fixture() {
     prepend(child) { this.append(child); },
     replaceChildren(...children) { this.children = []; this.append(...children); },
     setAttribute() {},
-    addEventListener() {},
+    addEventListener(name, listener) { this.events[name] = listener; },
+    click() { this.events.click?.(); },
     scrollIntoView() {},
   });
   const container = element('map');
@@ -54,22 +55,26 @@ function fixture() {
     },
   };
   const stationLayer = {}, obsLayer = {};
+  const openedHistories = [];
   const context = vm.createContext({
     map, L: layers, stationLayer, obsLayer,
     document: {getElementById: id => elements[id], createElement: element},
     requestAnimationFrame: callback => { callback(); return 0; },
     appTime: {format: iso => iso, onChange() {}, isRio: () => true},
     fcAge: () => 'just now', rioPointSelected: () => true,
+    openForecastStation: (id, detail) => openedHistories.push({id, ...JSON.parse(JSON.stringify(detail))}),
     rioBuoyReadings: buoy => buoy.wave_height_m == null
       ? [] : [{name: 'Waves', time: buoy.wave_time_utc, values: [`Hs ${buoy.wave_height_m.toFixed(2)} m`]}],
   });
   vm.runInContext(readFileSync(path.join(__dirname, '../app/static/overview_map.js'), 'utf8'), context);
   return {
     controller: context.overviewMap, container, sidebar, host, map, mapLayers, stationLayer, obsLayer,
-    observationGroup, nowStations, overview, renderTable: context.renderOverviewObservations,
+    observationGroup, nowStations, overview, openedHistories, renderTable: context.renderOverviewObservations,
     activateForecast(active) { forecastTabActive = active; },
   };
 }
+
+const descendants = node => [node, ...node.children.flatMap(descendants)];
 
 test('the same map stays above forecast charts and moves to Analysis with its own data', () => {
   const f = fixture();
@@ -153,7 +158,6 @@ test('Rio observation cards keep individual reading times and availability', () 
     ],
   });
   assert.ok(f.renderTable(null));
-  const descendants = node => [node, ...node.children.flatMap(descendants)];
   const grid = descendants(f.nowStations).find(node => node.className === 'overview-observation-cards');
   const labels = descendants(grid).map(node => node.textContent);
   assert.equal(grid.children.length, 3);
@@ -165,4 +169,60 @@ test('Rio observation cards keep individual reading times and availability', () 
     node.tag === 'time' && node.dateTime === airportTime && node.className === 'is-stale'));
   assert.ok(descendants(grid).some(node => node.tag === 'button' && node.title === 'Show Ilha do Pai on map'));
   assert.ok(descendants(f.nowStations).some(node => /excluded from race-area calibration/.test(node.textContent)));
+});
+
+test('wind cards and popups open station history while map focus stays available', () => {
+  const f = fixture();
+  f.controller.sync();
+  f.controller.setLocation({lat: -22.923, lon: -43.162, name: 'SSL Rio'});
+  const time = '2026-11-28T12:00:00Z';
+  const earlier = '2026-11-28T11:00:00Z';
+  const metar = [
+    {time_utc: earlier, obs_ws_ms: 7, obs_wd_deg: 135},
+    {time_utc: time, obs_ws_ms: 8, obs_wd_deg: 140},
+  ];
+  const metarSeries = [{time_utc: earlier, obs_ws_ms: 7, obs_wd_deg: 135, gfs_global: 6}];
+  const buoyWind = [{time_utc: earlier, obs_ws_ms: 4, obs_wd_deg: 120}];
+  const buoySeries = [{time_utc: earlier, gfs_global: 5, model_wd_deg: {gfs_global: 111}}];
+  const evidence = {
+    station_series: [{station_id: 'METAR_SBRJ', points: metarSeries}],
+    stations_used: [{station_id: 'NO-DATA', name: 'No data', lat: -22.90, lon: -43.26}],
+  };
+  f.controller.renderValidation(evidence);
+  f.controller.renderCoastal({
+    observation_points: [
+      {station_id: 'METAR_SBRJ', lat: -22.91, lon: -43.16, ws_ms: 8, wd_deg: 140, time_utc: time},
+    ],
+    observation_history: {METAR_SBRJ: metar},
+    station_series: [{station_id: 'RJ-4', points: buoySeries}],
+    buoys: [
+      {id: 'RJ-4', name: 'RJ-4', lat: -22.98, lon: -43.16, wind_speed_kt: 1.943844,
+        wind_direction_deg: 130, wind_time_utc: time, wind_history: buoyWind},
+      {id: 'CDRJ-1', name: 'Ilha do Pai', lat: -22.991, lon: -43.101,
+        wave_height_m: 1.12, wave_time_utc: time, observes: ['waves', 'swell']},
+    ],
+  });
+  assert.ok(f.renderTable(evidence));
+  const grid = descendants(f.nowStations).find(node => node.className === 'overview-observation-cards');
+  const button = title => descendants(grid).find(node => node.tag === 'button' && node.title === title);
+  button('Open wind history for Santos Dumont').click();
+  assert.deepEqual(f.openedHistories.pop(), {id: 'METAR_SBRJ', name: 'Santos Dumont',
+    points: metar, series: metarSeries, archive: false});
+
+  const mapButton = descendants(button('Open wind history for RJ-4').parentElement)
+    .find(node => node.tag === 'button' && node.textContent === 'Map ↗');
+  mapButton.click();
+  const buoy = f.observationGroup.layers.find(marker => marker.options.title === 'RJ-4');
+  assert.ok(buoy.isPopupOpen());
+  const popupAction = descendants(buoy.body).find(node => node.tag === 'button' && node.textContent === 'Wind history ↗');
+  popupAction.click();
+  assert.deepEqual(f.openedHistories.pop(), {id: 'RJ-4', name: 'RJ-4', series: buoySeries, archive: true,
+    points: [...buoyWind, {time_utc: time, obs_ws_ms: 1, obs_wd_deg: 130}]});
+
+  button('Show Ilha do Pai on map').click();
+  const waveOnly = f.observationGroup.layers.find(marker => marker.options.title === 'Ilha do Pai');
+  assert.ok(waveOnly.isPopupOpen());
+  assert.ok(!descendants(waveOnly.body).some(node => node.className === 'overview-map-history'));
+  assert.ok(button('Show No data on map'));
+  assert.equal(f.openedHistories.length, 0);
 });

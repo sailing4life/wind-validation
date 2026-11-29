@@ -7,6 +7,8 @@ import threading
 from datetime import date, datetime, timedelta, timezone
 
 from .catalog import select_candidate_models
+from .geo import is_rio_bay
+from .rio_buoys import RIO_WIND_STATIONS
 
 logger = logging.getLogger("wind_validation.monitoring")
 UTC = timezone.utc
@@ -123,7 +125,11 @@ class LocationMonitoringService:
         stations = self.observation_broker.list_stations(country, lat, lon, radius)
         known = {s.station_id for s in self.repo.stations}
         self.repo.stations.extend(s for s in stations if s.station_id not in known)
-        coords = sorted({(lat, lon)} | {(s.lat, s.lon) for s in stations})
+        coords = {(lat, lon)} | {(s.lat, s.lon) for s in stations}
+        if is_rio_bay(lat, lon):
+            # These locations provide chart context without entering wind calibration.
+            coords.update(RIO_WIND_STATIONS.values())
+        forecast_coords = sorted(coords)
         candidates, _ = select_candidate_models(lat=lat, lon=lon, catalog=self.repo.models,
                                                 coverage_availability={}, missing_threshold=1.0)
         start = now.replace(minute=0, second=0, microsecond=0)
@@ -131,12 +137,12 @@ class LocationMonitoringService:
         for model in candidates:
             try:
                 if model.model_id == "openwrf":
-                    rows = self.forecast_broker.openwrf.fetch_forecast_with_extras(model, coords, start, end)
+                    rows = self.forecast_broker.openwrf.fetch_forecast_with_extras(model, forecast_coords, start, end)
                 elif model.model_id == "aladin_cz":
                     from .services import _fetch_aladin_cz_at_coords
-                    rows = _fetch_aladin_cz_at_coords(coords, start, end)
+                    rows = _fetch_aladin_cz_at_coords(forecast_coords, start, end)
                 else:
-                    rows = self.forecast_broker.openmeteo.fetch_forecast_with_extras(model, coords, start, end)
+                    rows = self.forecast_broker.openmeteo.fetch_forecast_with_extras(model, forecast_coords, start, end)
                 # Future snapshots establish availability BEFORE verifying incoming
                 # observations. Already-valid backfilled values cannot prove skill.
                 rows = [r for r in rows if r.valid_time_utc > now]

@@ -33,7 +33,7 @@ class ObservationBroker:
         self._imgw = ImgwAdapter(settings)
         self._rio_now_lock = Lock()
         # One poll for both reference stations, shared across all Rio pins.
-        self._rio_now_cache: TTLCache[tuple[datetime, dict[str, Observation]]] = TTLCache(300)
+        self._rio_now_cache: TTLCache[tuple[datetime, dict[str, list[Observation]]]] = TTLCache(300)
 
     def _source_order(self, country: str) -> list[BaseSourceAdapter]:
         if country == "BR":
@@ -96,20 +96,27 @@ class ObservationBroker:
                 start = checked_at - timedelta(hours=6)
                 station_ids = {station.station_id for station in RIO_METAR_STATIONS}
                 rows = self._metar.get_obs(self.repo, station_ids, start, checked_at)
-                latest: dict[str, Observation] = {}
+                history: dict[str, list[Observation]] = {}
                 for row in qc_observations(rows, start, checked_at):
-                    previous = latest.get(row.station_id)
-                    if row.qc_passed and (previous is None or row.time_utc > previous.time_utc):
-                        latest[row.station_id] = row
-                cached = checked_at, latest
+                    if row.qc_passed:
+                        history.setdefault(row.station_id, []).append(row)
+                for readings in history.values():
+                    readings.sort(key=lambda row: row.time_utc)
+                cached = checked_at, history
                 self._rio_now_cache.set("rio", cached)
-            checked_at, latest = cached
+            checked_at, history = cached
 
         points = []
+        observation_history = {}
         for station in RIO_METAR_STATIONS:
-            row = latest.get(station.station_id)
-            if row is None or haversine_km(lat, lon, station.lat, station.lon) > radius_km:
+            readings = history.get(station.station_id)
+            if not readings or haversine_km(lat, lon, station.lat, station.lon) > radius_km:
                 continue
+            row = readings[-1]
+            observation_history[station.station_id] = [
+                {"time_utc": item.time_utc, "obs_ws_ms": item.ws_ms, "obs_wd_deg": item.wd_deg}
+                for item in readings
+            ]
             points.append({
                 "station_id": station.station_id,
                 "source": row.source,
@@ -122,4 +129,7 @@ class ObservationBroker:
                 "station_type": station.station_type,
                 "context_only": True,
             })
-        return {"checked_at_utc": checked_at, "fresh_for_minutes": 90, "observation_points": points}
+        return {
+            "checked_at_utc": checked_at, "fresh_for_minutes": 90,
+            "observation_points": points, "observation_history": observation_history,
+        }

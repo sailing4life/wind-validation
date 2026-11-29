@@ -4,7 +4,9 @@ globalThis.overviewMap = (() => {
   const observations = L.layerGroup();
   const stationMarkers = new Map();
   const weatherNames = {METAR_SBRJ: 'Santos Dumont', METAR_SBGL: 'Galeão'};
+  const coastalArchiveStations = new Set(['RJ-4', 'SANTA-CRUZ']);
   const modelNames = {ecmwf_global: 'ECMWF IFS', gfs_global: 'GFS', icon_global: 'ICON Global'};
+  const knotsPerMetrePerSecond = 1.943844;
   let onForecast = false;
   let currentLocation = null;
   let forecastMarker = null;
@@ -73,7 +75,7 @@ globalThis.overviewMap = (() => {
   }
 
   function windSpeed(ms) {
-    return Number.isFinite(ms) ? ms * 1.943844 : null;
+    return Number.isFinite(ms) ? ms * knotsPerMetrePerSecond : null;
   }
 
   function degrees(value) {
@@ -138,14 +140,51 @@ globalThis.overviewMap = (() => {
     stationMarkers.set(id, marker);
   }
 
+  function isObservedWind(point) {
+    return Number.isFinite(Date.parse(point.time_utc))
+      && (Number.isFinite(point.obs_ws_ms) || Number.isFinite(point.obs_wd_deg));
+  }
+
+  function hasStationWind(points) {
+    return points.some(({time_utc, model_wd_deg, ...values}) => Number.isFinite(Date.parse(time_utc))
+      && (Object.values(values).some(Number.isFinite) || Object.values(model_wd_deg || {}).some(Number.isFinite)));
+  }
+
+  function canOpenWindHistory(row) {
+    return !row.sourceOnly && (row.windHistory.length > 0 || row.stationSeries.length > 0);
+  }
+
+  function openWindHistory(row) {
+    const points = [...row.windHistory].sort((a, b) => Date.parse(a.time_utc) - Date.parse(b.time_utc));
+    openForecastStation(row.id, {
+      name: row.name, points, series: row.stationSeries, archive: coastalArchiveStations.has(row.id),
+    });
+  }
+
   function observationRows(evidence) {
     const newest = new Map();
+    const history = new Map();
+    const series = new Map();
     const stations = new Map((evidence?.stations_used || []).map(station => [station.station_id, station]));
+    const addWindPoint = (id, point) => {
+      if (!isObservedWind(point)) return;
+      if (!history.has(id)) history.set(id, new Map());
+      history.get(id).set(Date.parse(point.time_utc), point);
+    };
+    for (const station of [...(evidence?.station_series || []), ...(coastal?.station_series || [])]) {
+      if (!series.has(station.station_id) && hasStationWind(station.points || [])) {
+        series.set(station.station_id, station.points);
+      }
+    }
     for (const point of [...(evidence?.observation_points || []), ...(coastal?.observation_points || [])]) {
       const prior = newest.get(point.station_id);
       if (!prior || Date.parse(point.time_utc) > Date.parse(prior.time_utc)) newest.set(point.station_id, point);
+      addWindPoint(point.station_id, {time_utc: point.time_utc, obs_ws_ms: point.ws_ms, obs_wd_deg: point.wd_deg});
     }
-    const ids = [...new Set([...newest.keys(), ...stations.keys()])];
+    for (const [id, points] of Object.entries(coastal?.observation_history || {})) {
+      for (const point of points) addWindPoint(id, point);
+    }
+    const ids = [...new Set([...newest.keys(), ...stations.keys(), ...history.keys()])];
     const rows = ids.map(id => {
       const point = newest.get(id);
       const station = stations.get(id);
@@ -159,6 +198,7 @@ globalThis.overviewMap = (() => {
         kind: airport ? 'airport' : 'station', coords: pointCoordinates(point) || pointCoordinates(station),
         detail: airport ? 'Airport wind reference' : 'Wind observation', provider: point?.source || station?.source,
         referenceOnly: airport || point?.context_only || station?.context_only,
+        windHistory: [...(history.get(id)?.values() || [])], stationSeries: series.get(id) || [],
         sensorTypes: ['wind'], speed, direction,
         readings: text && point?.time_utc ? [{
           name: 'Wind', time: point.time_utc, values: [text], stale: Date.now() - Date.parse(point.time_utc) > maxAge * 60_000,
@@ -167,11 +207,21 @@ globalThis.overviewMap = (() => {
     });
 
     for (const station of coastal?.buoys || []) {
+      const windHistory = (station.wind_history || []).filter(isObservedWind);
+      const latestWind = {
+        time_utc: station.wind_time_utc,
+        obs_ws_ms: Number.isFinite(station.wind_speed_kt) ? station.wind_speed_kt / knotsPerMetrePerSecond : null,
+        obs_wd_deg: station.wind_direction_deg,
+      };
+      if (isObservedWind(latestWind) && !windHistory.some(point => Date.parse(point.time_utc) === Date.parse(latestWind.time_utc))) {
+        windHistory.push(latestWind);
+      }
       rows.push({
         id: station.id, name: station.name, kind: 'coastal', coords: pointCoordinates(station),
         detail: station.exposure || 'Coastal reference', provider: station.source, sourceUrl: station.source_url,
         archiveUrl: station.archive_url, archiveLabel: station.archive_label, referenceOnly: true,
         sensorTypes: station.observes || [], readings: rioBuoyReadings(station), sourceOnly: station.status === 'source_link',
+        windHistory, stationSeries: series.get(station.id) || [],
         speed: station.wind_speed_kt, direction: station.wind_direction_deg, waveHeight: station.wave_height_m,
       });
     }
@@ -197,6 +247,12 @@ globalThis.overviewMap = (() => {
       if (!row.readings.length) appendLine(body, row.sourceOnly ? 'Check the provider for readings.' : 'No report in the loaded window.', 'small');
       if (row.provider) appendLine(body, row.provider, 'small');
       addProvider(body, row.sourceUrl);
+      if (canOpenWindHistory(row)) {
+        const history = cardText('button', 'overview-map-history', 'Wind history ↗');
+        history.type = 'button';
+        history.addEventListener('click', () => openWindHistory(row));
+        body.append(history);
+      }
       const wind = row.readings.find(reading => reading.name === 'Wind');
       const waves = row.readings.find(reading => reading.name === 'Waves');
       const value = wind && Number.isFinite(row.speed) ? `${row.speed.toFixed(1)} kt`
@@ -215,12 +271,17 @@ globalThis.overviewMap = (() => {
     return node;
   }
 
-  function observationCard(row, hasHistory) {
+  function observationCard(row) {
     const card = document.createElement('div');
     card.className = 'overview-observation-card';
-    const body = document.createElement(row.coords ? 'button' : 'div');
+    const hasHistory = canOpenWindHistory(row);
+    const body = document.createElement(hasHistory || row.coords ? 'button' : 'div');
     body.className = 'overview-observation-body';
-    if (row.coords) {
+    if (hasHistory) {
+      body.type = 'button';
+      body.title = `Open wind history for ${row.name}`;
+      body.addEventListener('click', () => openWindHistory(row));
+    } else if (row.coords) {
       body.type = 'button';
       body.title = `Show ${row.name} on map`;
       body.addEventListener('click', () => focusStation(row.id));
@@ -262,17 +323,18 @@ globalThis.overviewMap = (() => {
         body.append(cardText('small', 'overview-observation-missing', 'No recent report'));
       }
     }
+    if (hasHistory) body.append(cardText('span', 'overview-observation-history', 'Wind history ↗'));
     card.append(body);
     const links = document.createElement('span');
     links.className = 'overview-observation-links';
     addProvider(links, row.sourceUrl, 'Source ↗');
     addProvider(links, row.archiveUrl, row.archiveLabel || 'Archive ↗');
-    if (hasHistory) {
-      const history = cardText('button', 'overview-station-history', 'History ↗');
-      history.type = 'button';
-      history.setAttribute('aria-label', `Open observation history for ${row.name}`);
-      history.addEventListener('click', () => openForecastStation(row.id));
-      links.append(history);
+    if (hasHistory && row.coords) {
+      const showMap = cardText('button', 'overview-station-map', 'Map ↗');
+      showMap.type = 'button';
+      showMap.setAttribute('aria-label', `Show ${row.name} on map`);
+      showMap.addEventListener('click', () => focusStation(row.id));
+      links.append(showMap);
     }
     if (links.children.length) card.append(links);
     return card;
@@ -294,10 +356,7 @@ globalThis.overviewMap = (() => {
     }
     const cards = document.createElement('div');
     cards.className = 'overview-observation-cards';
-    for (const row of rows) {
-      const history = (evidence?.station_series || []).some(series => series.station_id === row.id && series.points?.length);
-      cards.append(observationCard(row, history));
-    }
+    for (const row of rows) cards.append(observationCard(row));
     host.append(cards);
     if (rows.some(row => row.referenceOnly)) {
       const note = document.createElement('p');

@@ -5,6 +5,7 @@ import asyncio
 import logging
 import math
 import time
+from bisect import bisect_left
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -73,6 +74,11 @@ _BUOYS = (
 # The dashboard IDs are station-specific. Each group starts with its anchor
 # reading, followed by related measurements observed around the same time.
 _STATION_IDS = {"CDRJ-1": 8, "RJ-4": 20, "SANTA-CRUZ": 4}
+RIO_WIND_STATIONS = {
+    buoy["id"]: (buoy["lat"], buoy["lon"])
+    for buoy in _BUOYS
+    if buoy["id"] in _STATION_IDS and "wind" in buoy["observes"]
+}
 _FIELDS = {
     8: {
         "wave": ((4385, "wave_height_m", 50), (4386, "wave_direction_deg", 360), (4390, "wave_period_s", 100)),
@@ -89,6 +95,9 @@ _FIELDS = {
 _LOOKBACK = timedelta(hours=6)
 _FRESH_FOR = timedelta(hours=2)
 _PAIR_WITHIN = timedelta(minutes=30)
+_HISTORY_PAIR_WITHIN = timedelta(minutes=10)
+_HISTORY_LIMIT = 360
+_METRES_PER_SECOND_PER_KNOT = 1852 / 3600
 _CACHE_FOR = 300
 _cache_lock = asyncio.Lock()
 _cached_until = 0.0
@@ -140,8 +149,30 @@ def _readings(payload: dict, station_id: int, now: datetime) -> dict[str, dict]:
                 related_at, value = min(samples[code], key=lambda sample: abs(sample[0] - instant))
                 if abs(related_at - instant) <= _PAIR_WITHIN:
                     reading[name] = value % 360 if name.endswith("_direction_deg") else value
+        if group == "wind":
+            reading["wind_history"] = _wind_history(samples[anchor_code], samples[fields[1][0]])
         readings[group] = reading
     return readings
+
+
+def _wind_history(speeds: list[tuple[datetime, float]], directions: list[tuple[datetime, float]]) -> list[dict]:
+    directions_at = sorted(dict(directions).items())
+    direction_times = [stamp for stamp, _ in directions_at]
+    history = []
+    for stamp, speed in sorted(dict(speeds).items())[-_HISTORY_LIMIT:]:
+        index = bisect_left(direction_times, stamp)
+        candidates = directions_at[max(0, index - 1):index + 1]
+        direction = None
+        if candidates:
+            direction_time, value = min(candidates, key=lambda sample: abs(sample[0] - stamp))
+            if abs(direction_time - stamp) <= _HISTORY_PAIR_WITHIN:
+                direction = value % 360
+        history.append({
+            "time_utc": stamp,
+            "obs_ws_ms": speed * _METRES_PER_SECOND_PER_KNOT,
+            "obs_wd_deg": direction,
+        })
+    return history
 
 
 async def _fetch_station(client: httpx.AsyncClient, station_id: int, now: datetime) -> dict[str, dict]:
@@ -173,8 +204,18 @@ async def _refresh(now: datetime) -> None:
             for group, reading in batch.items():
                 key = f"{group}_time_utc"
                 old = station_readings.get(group)
-                if old is None or reading[key] >= old[key]:
-                    station_readings[group] = reading
+                latest = reading if old is None or reading[key] >= old[key] else old
+                if old and group == "wind":
+                    history_by_time = {row["time_utc"]: row for row in old["wind_history"]}
+                    for row in reading["wind_history"]:
+                        stamp = row["time_utc"]
+                        previous = history_by_time.get(stamp)
+                        if row["obs_wd_deg"] is None and previous is not None:
+                            row = {**row, "obs_wd_deg": previous["obs_wd_deg"]}
+                        history_by_time[stamp] = row
+                    history_times = sorted(stamp for stamp in history_by_time if now - _LOOKBACK <= stamp <= now)
+                    latest = {**latest, "wind_history": [history_by_time[stamp] for stamp in history_times[-_HISTORY_LIMIT:]]}
+                station_readings[group] = latest
         _cached_until = time.monotonic() + _CACHE_FOR
 
 
@@ -191,6 +232,10 @@ async def rio_buoys() -> dict:
             age = now - instant
             if age <= _LOOKBACK:
                 entry.update(reading)
+                if group == "wind":
+                    entry["wind_history"] = [
+                        row for row in reading.get("wind_history", []) if now - _LOOKBACK <= row["time_utc"] <= now
+                    ]
                 entry[f"{group}_status"] = "fresh" if age <= _FRESH_FOR else "stale"
                 times.append(instant)
         if times:

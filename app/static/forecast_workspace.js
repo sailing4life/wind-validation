@@ -86,43 +86,72 @@ function openForecastDetail(title, eyebrow, description) {
   if (!dialog.open) dialog.showModal();
 }
 
-function openForecastStation(stationId) {
-  forecastDetailStation = stationId;
+function forecastStationModels(series, preferred) {
+  const fields = new Set(['time_utc', 'obs_ws_ms', 'obs_wd_deg', 'model_wd_deg']);
+  const ids = new Set();
+  for (const point of series) {
+    for (const [key, value] of Object.entries(point)) {
+      if (!fields.has(key) && Number.isFinite(value)) ids.add(key);
+    }
+    for (const [key, value] of Object.entries(point.model_wd_deg || {})) {
+      if (Number.isFinite(value)) ids.add(key);
+    }
+  }
+  const select = document.getElementById('fcDetailModel');
+  select.replaceChildren(...[...ids].map(id => new Option(id, id)));
+  if (ids.has(preferred)) select.value = preferred;
+  document.getElementById('fcDetailModelLabel').hidden = !ids.size;
+}
+
+async function openForecastStation(stationId, detail = {}) {
   const evidence = _forecastValidation || {};
   const station = (evidence.stations_used || []).find(item => item.station_id === stationId);
-  openForecastDetail(station?.name || stationId, 'Station history',
-    'Observed and raw forecast wind at this station · 10 m · local time. Gaps mean data is unavailable.');
-  const series = (evidence.station_series || []).find(item => item.station_id === stationId)?.points || [];
-  const reserved = new Set(['time_utc', 'obs_ws_ms', 'obs_wd_deg', 'model_wd_deg']);
-  const modelIds = [...new Set(series.flatMap(point => Object.keys(point).filter(key => !reserved.has(key))))];
-  const select = document.getElementById('fcDetailModel');
-  select.replaceChildren();
-  modelIds.forEach(id => select.add(new Option(id, id)));
-  if (modelIds.includes(_winnerModelId)) select.value = _winnerModelId;
-  document.getElementById('fcDetailModelLabel').hidden = !modelIds.length;
+  const series = detail.series?.length ? detail.series
+    : (evidence.station_series || []).find(item => item.station_id === stationId)?.points || [];
+  const live = detail.points?.length ? detail.points : (evidence.observation_points || [])
+    .filter(point => point.station_id === stationId)
+    .map(point => ({time_utc: point.time_utc, obs_ws_ms: point.ws_ms, obs_wd_deg: point.wd_deg}));
+  const hour = point => Math.floor(Date.parse(point.time_utc) / 3_600_000);
+  const liveHours = new Set(live.map(hour));
+  const observations = [...series.filter(point => !liveHours.has(hour(point))), ...live]
+    .sort((a, b) => Date.parse(a.time_utc) - Date.parse(b.time_utc));
+  const history = {series, observations, loading: !!detail.archive, failed: false};
+  forecastDetailStation = history;
+  openForecastDetail(detail.name || station?.name || stationId, 'Station history',
+    'Measured wind and archived 10 m forecast wind at this station. Times use the selected display zone.');
+  forecastStationModels(series, _winnerModelId);
+  renderForecastStation();
+  if (!detail.archive) return;
+  try {
+    const response = await fetch(`/api/rio/station-history/${encodeURIComponent(stationId)}`);
+    if (!response.ok) throw new Error('Station history unavailable');
+    const result = await response.json();
+    if (result.points?.length) history.series = result.points;
+  } catch {
+    history.failed = true;
+  }
+  if (forecastDetailStation !== history || !document.getElementById('fcDetailDialog').open) return;
+  history.loading = false;
+  forecastStationModels(history.series, document.getElementById('fcDetailModel').value || _winnerModelId);
   renderForecastStation();
 }
 
 function renderForecastStation() {
-  const evidence = _forecastValidation || {};
-  const series = (evidence.station_series || []).find(item => item.station_id === forecastDetailStation)?.points || [];
+  if (!forecastDetailStation) return;
+  const {series, observations, loading, failed} = forecastDetailStation;
   const model = document.getElementById('fcDetailModel').value;
-  // Older saved snapshots contain speed only. Show available observations,
-  // never substitute the location's forecast for a station's missing history.
-  const observations = series.length ? series : (evidence.observation_points || [])
-    .filter(point => point.station_id === forecastDetailStation)
-    .map(point => ({time_utc: point.time_utc, obs_ws_ms: point.ws_ms, obs_wd_deg: point.wd_deg}));
   const speed = [forecastDetailTrace(observations, 'obs_ws_ms', 'Observed', '#15803d')];
   const direction = [forecastDetailTrace(observations, 'obs_wd_deg', 'Observed', '#15803d', true)];
   if (model) {
     speed.push(forecastDetailTrace(series, model, model, '#2563eb', false, 'dash'));
     direction.push(forecastDetailTrace(series, point => point.model_wd_deg?.[model], model, '#2563eb', true, 'dash'));
   }
-  const hasModel = series.some(point => Number.isFinite(point[model]));
-  const hasDirection = series.some(point => Number.isFinite(point.obs_wd_deg) || Number.isFinite(point.model_wd_deg?.[model]));
-  document.getElementById('fcDetailStatus').textContent = !hasModel
-    ? 'No archived forecast history for this station yet. Available observations are shown.'
-    : !hasDirection ? 'This saved snapshot has no direction history yet; it becomes available after the next refresh.' : '';
+  const hasModel = !!model && series.some(point => Number.isFinite(point[model]) || Number.isFinite(point.model_wd_deg?.[model]));
+  const hasDirection = direction.some(trace => trace.y.some(Number.isFinite));
+  document.getElementById('fcDetailStatus').textContent = loading ? 'Loading archived forecasts…'
+    : failed ? 'Could not load archived forecasts. Available readings are shown.'
+    : !hasModel ? 'No archived forecast history for this station yet. Available observations are shown.'
+    : !hasDirection ? 'Wind direction history is unavailable for this window.' : '';
   plotForecastDetail(speed, direction);
 }
 

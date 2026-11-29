@@ -87,7 +87,9 @@
   padding: 0 10px 8px;
 }
 
-.overview-observation-links :is(a, button) {
+.overview-observation-links :is(a, button),
+.overview-observation-history,
+.overview-map-popup .overview-map-history {
   padding: 0;
   border: 0;
   background: none;
@@ -99,9 +101,16 @@
   text-decoration: none;
 }
 
-.overview-observation-links :is(a, button):hover {
+.overview-observation-links :is(a, button):hover,
+.overview-observation-body:hover .overview-observation-history,
+.overview-map-popup .overview-map-history:hover {
   background: none;
   text-decoration: underline;
+}
+
+.overview-map-popup .overview-map-history {
+  display: block;
+  margin-top: 7px;
 }
 
 .overview-observation-note {

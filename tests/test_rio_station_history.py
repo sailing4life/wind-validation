@@ -1,0 +1,78 @@
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+from fastapi.testclient import TestClient
+
+from app import main, rio_buoys
+from app.catalog import default_model_catalog
+from app.domain import ForecastValue, Station
+from app.monitoring import LocationMonitoringService
+
+
+def test_station_history_uses_only_exact_causal_archives(monkeypatch):
+    hour = datetime(2026, 11, 29, 10, tzinfo=UTC)
+    obs_time = hour - timedelta(minutes=10)
+    prior_run = hour - timedelta(hours=3)
+    coords = rio_buoys.RIO_WIND_STATIONS["RJ-4"]
+
+    def row(model, time, speed, *, point=coords, run=prior_run, fetched=prior_run, provenance="source"):
+        return ForecastValue(
+            model, run, time, *point, 0, -speed, run_time_source=provenance, fetched_at_utc=fetched,
+        )
+
+    store = SimpleNamespace(enabled=True, load_forecasts=Mock(return_value=[
+        row("gfs_global", hour, 5, provenance="fetched_snapshot"),
+        row("gfs_global", hour, 6, run=prior_run + timedelta(hours=1)),
+        row("gfs_global", hour, 7, run=hour - timedelta(minutes=5), fetched=hour - timedelta(minutes=5)),
+        row("gfs_global", hour, 8, run=prior_run + timedelta(hours=2), fetched=hour),
+        row("gfs_global", hour, 9, run=prior_run + timedelta(hours=1, minutes=30), provenance="legacy_unknown"),
+        row("ecmwf_global", hour, 10, point=(coords[0] + 0.0001, coords[1])),
+        row("ecmwf_global", hour - timedelta(hours=1), 11),
+        row("icon_global", hour, 12, provenance="fetched_snapshot", fetched=None),
+    ]))
+    monkeypatch.setattr(main, "store", store)
+
+    async def coastal_sample():
+        return {"buoys": [
+            {"id": "RJ-4", "wind_history": [{"time_utc": obs_time, "obs_ws_ms": 5, "obs_wd_deg": 20}]},
+            {"id": "SANTA-CRUZ", "wind_history": []},
+        ]}
+
+    monkeypatch.setattr(rio_buoys, "rio_buoys", coastal_sample)
+    client = TestClient(main.app)
+    response = client.get("/api/rio/station-history/RJ-4")
+    assert response.status_code == 200
+    point, = response.json()["points"]
+    assert datetime.fromisoformat(point.pop("time_utc")) == obs_time
+    assert point == {"gfs_global": 6.0, "model_wd_deg": {"gfs_global": 0.0}}
+    models, start, end, lat, lon = store.load_forecasts.call_args.args
+    assert {"gfs_global", "icon_global", "ecmwf_global"} <= set(models)
+    assert (start, end, lat, lon) == (hour, hour, *coords)
+    assert store.load_forecasts.call_args.kwargs == {"radius_km": 0, "limit": 4096}
+    assert client.get("/api/rio/station-history/SANTA-CRUZ").json() == {"points": []}
+    assert client.get("/api/rio/station-history/RJ-3").status_code == 404
+    assert store.load_forecasts.call_count == 1
+
+
+def test_rio_monitoring_collects_coastal_forecasts_without_adding_calibration_stations():
+    airport = Station("METAR_SBRJ", "metar", "BR", -22.91, -43.16, station_type="metar")
+    repo = SimpleNamespace(point_country=lambda *_: "BR", stations=[], models=default_model_catalog())
+    source = SimpleNamespace(fetch_forecast_with_extras=Mock(return_value=[]))
+    store = SimpleNamespace(save_forecasts=Mock(), read_location_snapshot=Mock(return_value=None),
+                            save_location_snapshot=Mock())
+    validation = SimpleNamespace(
+        settings=SimpleNamespace(forecast_weight_hours=6), validate_point=Mock(return_value={}),
+        forecast_point=Mock(return_value={"models": [{"hours": [{"time_utc": "2026-11-29T10:00:00Z"}]}]}),
+    )
+    observation_broker = SimpleNamespace(list_stations=Mock(return_value=[airport]))
+    service = LocationMonitoringService(repo, SimpleNamespace(openmeteo=source), observation_broker, validation, store)
+    location = {"id": 1, "lat": -22.9276, "lon": -43.1648, "radius_km": 30}
+
+    service._prepare(location)
+
+    expected_coords = {(location["lat"], location["lon"]), (airport.lat, airport.lon), *rio_buoys.RIO_WIND_STATIONS.values()}
+    assert source.fetch_forecast_with_extras.called
+    assert all(set(call.args[1]) == expected_coords for call in source.fetch_forecast_with_extras.call_args_list)
+    assert repo.stations == [airport]
+    observation_broker.list_stations.assert_called_once_with("BR", location["lat"], location["lon"], 30)

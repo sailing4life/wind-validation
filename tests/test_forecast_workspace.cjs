@@ -42,25 +42,33 @@ test('direction curves keep both sides of north without drawing a 358 degree tur
   assert.equal(ctx.forecastDetailTrace(points, 'speed', 'Observed', 'green').y[0], 9.7192);
 });
 
-test('station drilldown compares only the selected station and selected model', () => {
+test('station drilldown compares only the selected station and selected model', async () => {
   const fields = {fcDetailModel: {value: 'icon'}, fcDetailStatus: {textContent: ''}};
+  const time = '2026-11-29T10:00:00Z';
   let plotted;
-  const ctx = vm.createContext({MS_TO_KT: 1.94384, forecastDetailStation: 'A',
+  const ctx = vm.createContext({MS_TO_KT: 1.94384, forecastDetailStation: null, _winnerModelId: 'icon',
     document: {getElementById: id => fields[id]},
     _forecastValidation: {station_series: [
-      {station_id: 'B', points: [{time_utc: 'a', obs_ws_ms: 99, icon: 99}]},
-      {station_id: 'A', points: [{time_utc: 'a', obs_ws_ms: 5, obs_wd_deg: 270, icon: 6, model_wd_deg: {icon: 280}}]},
+      {station_id: 'B', points: [{time_utc: time, obs_ws_ms: 99, icon: 99}]},
+      {station_id: 'A', points: [{time_utc: time, obs_ws_ms: 5, obs_wd_deg: 270, icon: 6, model_wd_deg: {icon: 280}}]},
     ]}, plotForecastDetail: (speed, direction) => { plotted = {speed, direction}; },
+    openForecastDetail() {}, forecastStationModels() {},
   });
   for (const name of ['forecastDetailTrace', 'renderForecastStation']) vm.runInContext(sourceFunction('forecast_workspace.js', name), ctx);
-  ctx.renderForecastStation();
+  vm.runInContext('async ' + sourceFunction('forecast_workspace.js', 'openForecastStation'), ctx);
+  await ctx.openForecastStation('A');
   assert.equal(plotted.speed[0].y[0], 5 * 1.94384);
   assert.equal(plotted.speed[1].y[0], 6 * 1.94384);
   assert.equal(plotted.direction[0].y[0], 270);
   assert.equal(plotted.direction[1].y[0], 280);
+  await ctx.openForecastStation('A', {points: [
+    {time_utc: '2026-11-29T11:00:00Z', obs_ws_ms: 7, obs_wd_deg: 200},
+    {time_utc: '2026-11-29T11:30:00Z', obs_ws_ms: 8, obs_wd_deg: 220},
+  ]});
+  assert.deepEqual(Array.from(plotted.speed[0].y), [5, 7, 8].map(speed => speed * 1.94384));
   ctx._forecastValidation.station_series = [];
-  ctx._forecastValidation.observation_points = [{station_id: 'A', time_utc: 'a', ws_ms: 5, wd_deg: 270}];
-  ctx.renderForecastStation();
+  ctx._forecastValidation.observation_points = [{station_id: 'A', time_utc: time, ws_ms: 5, wd_deg: 270}];
+  await ctx.openForecastStation('A');
   assert.equal(plotted.speed[0].y[0], 5 * 1.94384);
   assert.equal(plotted.speed[1].y.length, 0, 'missing station forecasts must not be replaced by a pin forecast');
   assert.match(fields.fcDetailStatus.textContent, /No archived forecast history/);

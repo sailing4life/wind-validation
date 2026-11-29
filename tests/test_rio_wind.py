@@ -67,7 +67,11 @@ def test_rio_now_shares_one_station_poll_and_keeps_original_time(monkeypatch):
     broker = ObservationBroker(InMemoryRepository(), Settings())
     station = RIO_METAR_STATIONS[0]
     observation_at = datetime.now(UTC) - timedelta(minutes=20)
-    fetch = Mock(return_value=[Observation(station.station_id, station.source, observation_at, 7, 120)])
+    earlier = observation_at - timedelta(hours=1)
+    fetch = Mock(return_value=[
+        Observation(station.station_id, station.source, observation_at, 7, 120),
+        Observation(station.station_id, station.source, earlier, 5, 90),
+    ])
     monkeypatch.setattr(broker._metar, "get_obs", fetch)
     first = broker.rio_now(*RIO, 20)
     second = broker.rio_now(station.lat, station.lon, 1)
@@ -75,6 +79,10 @@ def test_rio_now_shares_one_station_poll_and_keeps_original_time(monkeypatch):
     point, = first["observation_points"]
     assert point["time_utc"] == observation_at
     assert point["context_only"] is True
+    assert first["observation_history"] == second["observation_history"]
+    assert [sample["time_utc"] for sample in first["observation_history"][station.station_id]] == [
+        earlier, observation_at,
+    ]
     fetch.assert_called_once()
 
 

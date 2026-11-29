@@ -219,6 +219,24 @@ async def rio_observations(
     return {**data, **coastal}
 
 
+@app.get("/api/rio/station-history/{station_id}")
+async def rio_station_history(station_id: str) -> dict:
+    from .rio_buoys import RIO_WIND_STATIONS, rio_buoys
+    from .rio_station_history import archived_model_history
+
+    if station_id not in RIO_WIND_STATIONS:
+        raise HTTPException(status_code=404, detail="Unknown Rio wind station")
+    if not store.enabled:
+        return {"points": []}
+    coastal = await rio_buoys()
+    station = next((entry for entry in coastal["buoys"] if entry["id"] == station_id), {})
+    points = await asyncio.to_thread(
+        archived_model_history, store, repo.models, RIO_WIND_STATIONS[station_id],
+        station.get("wind_history", []),
+    )
+    return {"points": points}
+
+
 @app.get("/api/locations")
 def list_locations() -> dict:
     return {"locations": store.list_locations()}
