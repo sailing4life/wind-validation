@@ -1,3 +1,4 @@
+import asyncio
 from datetime import UTC, datetime
 
 import httpx
@@ -17,12 +18,13 @@ def test_ilhafiscal_uses_published_offset_and_filters_exact_window(monkeypatch):
         ],
     }
 
-    async def table(year):
-        assert year == 2026
-        return rio_tide._parse_extremes(sample)
+    parsed = rio_tide._parse_extremes(sample)
+    assert len(parsed) == 3 and parsed[1]["time_utc"] == datetime(2026, 12, 7, 23, 9, tzinfo=UTC)
+
+    async def table(_):
+        pytest.fail("published Gold Cup tides must be usable without network access")
 
     monkeypatch.setattr(rio_tide, "_get_extremes", table)
-    import asyncio
     result = asyncio.run(rio_tide.ilha_fiscal_tide(
         datetime(2026, 12, 7, 16, tzinfo=UTC), datetime(2026, 12, 8, 3, tzinfo=UTC),
     ))
@@ -35,8 +37,6 @@ def test_ilhafiscal_uses_published_offset_and_filters_exact_window(monkeypatch):
 
 
 def test_rio_chart_accepts_png_and_rejects_html_as_image():
-    import asyncio
-
     def mock(request):
         assert request.headers["Range"] == "bytes=0-31"
         if request.url.path.endswith("C26112912.png"):
@@ -48,6 +48,31 @@ def test_rio_chart_accepts_png_and_rejects_html_as_image():
             noon = await rio_synoptic._available_analysis(client, datetime(2026, 11, 29, 12, tzinfo=UTC))
             assert noon["kind"] == "analysis"
             assert noon["url"].endswith("C26112912.png")
+            assert noon["image_url"] == "/api/rio/pressure-image/C26112912.png"
             assert await rio_synoptic._available_analysis(client, datetime(2026, 11, 29, 0, tzinfo=UTC)) is None
 
     asyncio.run(test())
+
+
+def test_image_route_only_requests_current_chm_cycle(monkeypatch):
+    now = datetime(2026, 11, 29, 13, tzinfo=UTC)
+    requests = []
+    png = rio_synoptic.PNG_SIGNATURE + b"sample"
+    client = httpx.AsyncClient
+
+    def mock(request):
+        requests.append(str(request.url))
+        return httpx.Response(200, content=png)
+
+    monkeypatch.setattr(rio_synoptic, "_image_cache", {})
+    monkeypatch.setattr(rio_synoptic.httpx, "AsyncClient", lambda **kwargs: client(transport=httpx.MockTransport(mock)))
+
+    async def test():
+        assert await rio_synoptic.rio_pressure_image("https://example.com/C26112912.png", now) is None
+        assert await rio_synoptic.rio_pressure_image("C26112906.png", now) is None
+        assert await rio_synoptic.rio_pressure_image("C26113000.png", now) is None
+        assert await rio_synoptic.rio_pressure_image("C26112912.png", now) == png
+        assert await rio_synoptic.rio_pressure_image("C26112912.png", now) == png
+
+    asyncio.run(test())
+    assert requests == ["https://pam.marinha.mil.br/data/sinotica/C26112912.png"]

@@ -1,8 +1,11 @@
 """Ilha Fiscal high and low water from the Brazilian Navy's annual station table."""
 
 import asyncio
+import csv
 import math
 from datetime import UTC, datetime, timedelta, timezone
+from functools import lru_cache
+from pathlib import Path
 from time import monotonic
 from zoneinfo import ZoneInfo
 
@@ -11,6 +14,9 @@ import httpx
 PAM_URL = "https://pam.marinha.mil.br/bg.html"
 TIDE_TABLE = "https://pam.marinha.mil.br/tabuamares/out_json/{year}/50140.json"
 _RIO = ZoneInfo("America/Sao_Paulo")
+_REGATTA_TABLE = Path(__file__).parent / "data" / "ilha_fiscal_ssl_2026.csv"
+_REGATTA_START = datetime(2026, 11, 28, tzinfo=_RIO).astimezone(UTC)
+_REGATTA_END = datetime(2026, 12, 17, tzinfo=_RIO).astimezone(UTC)
 _cache: dict[int, tuple[float, list[dict]]] = {}
 _lock = asyncio.Lock()
 
@@ -42,7 +48,7 @@ async def _get_extremes(year: int) -> list[dict]:
         if monotonic() < cached_until:
             return previous
         try:
-            async with httpx.AsyncClient(timeout=6) as client:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(12, connect=4), follow_redirects=True) as client:
                 response = await client.get(TIDE_TABLE.format(year=year))
                 response.raise_for_status()
                 extremes = _parse_extremes(response.json())
@@ -56,16 +62,31 @@ async def _get_extremes(year: int) -> list[dict]:
         return extremes or previous
 
 
+@lru_cache(maxsize=1)
+def _regatta_extremes() -> list[dict]:
+    # Unmodified extremes from the public CHM annual JSON for the regatta dates.
+    with _REGATTA_TABLE.open(newline="", encoding="utf-8") as handle:
+        return _parse_extremes({
+            "metadata": {"station_id": "50140", "tz_offset": -3},
+            "events": list(csv.DictReader(handle)),
+        })
+
+
 async def ilha_fiscal_tide(start_utc: datetime, end_utc: datetime) -> dict:
     first_year = start_utc.astimezone(_RIO).year
     last_year = end_utc.astimezone(_RIO).year
-    events = []
-    for year in range(first_year, last_year + 1):
-        events.extend(
-            {**event, "time_utc": event["time_utc"].isoformat()}
-            for event in await _get_extremes(year)
-            if start_utc <= event["time_utc"] <= end_utc
-        )
+    if _REGATTA_START <= start_utc and end_utc < _REGATTA_END:
+        candidates = _regatta_extremes()
+    else:
+        candidates = []
+        for year in range(first_year, last_year + 1):
+            annual = await _get_extremes(year)
+            candidates.extend(annual or (_regatta_extremes() if year == 2026 else []))
+    events = [
+        {**event, "time_utc": event["time_utc"].isoformat()}
+        for event in candidates
+        if start_utc <= event["time_utc"] <= end_utc
+    ]
     return {
         "station_id": "50140",
         "source": "Brazilian Navy CHM · Ilha Fiscal (predicted water level)",

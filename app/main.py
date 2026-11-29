@@ -747,6 +747,16 @@ async def current_atlas_tides(
     }
 
 
+@app.get("/api/rio/pressure-image/{filename}")
+async def rio_surface_image(filename: str) -> Response:
+    from .rio_synoptic import rio_pressure_image
+
+    image = await rio_pressure_image(filename)
+    if image is None:
+        raise HTTPException(status_code=404, detail="Rio surface analysis image unavailable")
+    return Response(image, media_type="image/png", headers={"Cache-Control": "public, max-age=1800"})
+
+
 @app.get("/api/pressure-charts")
 async def pressure_charts(
     lat: float | None = Query(None, ge=-90, le=90),

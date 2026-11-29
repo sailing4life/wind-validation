@@ -8,9 +8,12 @@ import httpx
 
 PAM_URL = "https://pam.marinha.mil.br/bg.html"
 CHART_BASE = "https://pam.marinha.mil.br/data/sinotica/"
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _cache_until = 0.0
 _chart = None
 _lock = asyncio.Lock()
+_image_cache: dict[str, bytes] = {}
+_image_lock = asyncio.Lock()
 
 
 async def _available_analysis(client: httpx.AsyncClient, valid: datetime) -> dict | None:
@@ -19,7 +22,7 @@ async def _available_analysis(client: httpx.AsyncClient, valid: datetime) -> dic
         async with client.stream("GET", url, headers={"Range": "bytes=0-31"}) as response:
             response.raise_for_status()
             signature = await anext(response.aiter_bytes(), b"")
-            if not signature.startswith(b"\x89PNG\r\n\x1a\n"):
+            if not signature.startswith(PNG_SIGNATURE):
                 return None
     except httpx.HTTPError:
         return None
@@ -28,9 +31,43 @@ async def _available_analysis(client: httpx.AsyncClient, valid: datetime) -> dic
         "step_h": 0,
         "valid_utc": valid.isoformat(),
         "url": url,
+        "image_url": "/api/rio/pressure-image/" + valid.strftime("C%y%m%d%H.png"),
         "source": "Brazilian Navy CHM",
         "source_url": PAM_URL,
     }
+
+
+async def rio_pressure_image(filename: str, now: datetime | None = None) -> bytes | None:
+    now = now or datetime.now(UTC)
+    try:
+        valid = datetime.strptime(filename, "C%y%m%d%H.png").replace(tzinfo=UTC)
+    except ValueError:
+        return None
+    if filename != valid.strftime("C%y%m%d%H.png") or valid.hour not in {0, 12}:
+        return None
+    if not timedelta(0) <= now - valid <= timedelta(hours=48):
+        return None
+    async with _image_lock:
+        if filename in _image_cache:
+            return _image_cache[filename]
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(12, connect=4)) as client:
+                async with client.stream("GET", CHART_BASE + filename) as response:
+                    response.raise_for_status()
+                    contents = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        contents.extend(chunk)
+                        if len(contents) > 6_000_000:
+                            return None
+        except httpx.HTTPError:
+            return None
+        if not contents.startswith(PNG_SIGNATURE):
+            return None
+        data = bytes(contents)
+        if len(_image_cache) >= 3:
+            _image_cache.pop(next(iter(_image_cache)))
+        _image_cache[filename] = data
+        return data
 
 
 async def rio_pressure_charts(now: datetime | None = None) -> dict:

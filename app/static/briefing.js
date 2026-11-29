@@ -767,7 +767,7 @@ function bfRenderPressureCharts() {
     meta.textContent = `· ${source}${show.length ? age > 0 ? ` · ${fcAge(show[0].valid_utc)}` : '' : ' · chart unavailable'}${payload?.stale ? ' · cached' : ''}`;
   }
   show.forEach(c => {
-    const url = bfSourceUrl(c.url);
+    const url = bfSourceUrl(c.image_url || c.url);
     if (!url) return;
     const fig = document.createElement('figure');
     const cap = document.createElement('figcaption');
@@ -781,7 +781,6 @@ function bfRenderPressureCharts() {
     fig.append(img, cap);
     grid.appendChild(fig);
   });
-  if (meta) meta.textContent = '— Met Office surface pressure';
 }
 
 // ── 2 · Gradient wind (925 hPa) ─────────────────────────────────────────────────
@@ -1591,9 +1590,9 @@ async function bfExportPrint(crew) {
   const confAuto      = crew ? null : bfConfidenceAuto();
 
   const pressurePayload = bfPressurePayload();
-  const pressureHtml = crew ? '' : bfVisiblePressureCharts().filter(c => bfSourceUrl(c.url)).map(c => `
+  const pressureHtml = crew ? '' : bfVisiblePressureCharts().filter(c => bfSourceUrl(c.image_url || c.url)).map(c => `
     <figure style="margin:0">
-      <img src="${bfEscapeHtml(bfSourceUrl(c.url))}" alt="Surface pressure" style="border-radius:4px;border:1px solid #e2e8f0" />
+      <img src="${bfEscapeHtml(bfSourceUrl(c.image_url || c.url))}" alt="Surface pressure" style="border-radius:4px;border:1px solid #e2e8f0" />
       <figcaption style="font-size:9px;color:#64748b;text-align:center;margin-top:2px;font-weight:600">${bfEscapeHtml(bfPressureCaption(c))}</figcaption>
     </figure>`).join('');
   const pressureLinks = crew ? '' : bfPressureSources(pressurePayload).map(([name, url]) =>
