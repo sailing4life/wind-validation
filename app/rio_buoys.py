@@ -7,11 +7,16 @@ import math
 import time
 from bisect import bisect_left
 from datetime import UTC, datetime, timedelta
+from threading import Lock
 from zoneinfo import ZoneInfo
 
 import httpx
 
+from .domain import Observation, Station
+from .geo import haversine_km
+
 logger = logging.getLogger(__name__)
+PORTOS_RIO_SOURCE = "portosrio_sma"
 _SIMCOSTA = "https://www.simcosta.furg.br/"
 _PORTOS_RIO = "https://sma.portosrio.gov.br/"
 _STATION_API = _PORTOS_RIO + "api/ma/estacao/sismowater"
@@ -99,7 +104,7 @@ _HISTORY_PAIR_WITHIN = timedelta(minutes=10)
 _HISTORY_LIMIT = 360
 _METRES_PER_SECOND_PER_KNOT = 1852 / 3600
 _CACHE_FOR = 300
-_cache_lock = asyncio.Lock()
+_cache_lock = Lock()
 _cached_until = 0.0
 _cache: dict[int, dict[str, dict]] = {}
 
@@ -189,18 +194,25 @@ async def _fetch_station(client: httpx.AsyncClient, station_id: int, now: dateti
         return {}
 
 
-async def _refresh(now: datetime) -> None:
-    global _cached_until
+async def _fetch_batch(ids: tuple[int, ...], now: datetime) -> list[dict[str, dict]]:
+    async with httpx.AsyncClient(timeout=httpx.Timeout(5.0, connect=2.5)) as client:
+        return await asyncio.gather(*(_fetch_station(client, station_id, now) for station_id in ids))
+
+
+def _refresh(now: datetime) -> dict[int, dict[str, dict]]:
+    """Share one cached provider batch between the synchronous broker and the async overview."""
+    global _cache, _cached_until
     if time.monotonic() < _cached_until:
-        return
-    async with _cache_lock:
+        return _cache
+    with _cache_lock:
         if time.monotonic() < _cached_until:
-            return
+            return _cache
         ids = tuple(_STATION_IDS.values())
-        async with httpx.AsyncClient(timeout=httpx.Timeout(5.0, connect=2.5)) as client:
-            batches = await asyncio.gather(*(_fetch_station(client, station_id, now) for station_id in ids))
+        batches = asyncio.run(_fetch_batch(ids, now))
+        # Publish a new snapshot so readers can iterate without holding the lock.
+        updated = _cache.copy()
         for station_id, batch in zip(ids, batches):
-            station_readings = _cache.setdefault(station_id, {})
+            station_readings = updated[station_id] = _cache.get(station_id, {}).copy()
             for group, reading in batch.items():
                 key = f"{group}_time_utc"
                 old = station_readings.get(group)
@@ -216,18 +228,58 @@ async def _refresh(now: datetime) -> None:
                     history_times = sorted(stamp for stamp in history_by_time if now - _LOOKBACK <= stamp <= now)
                     latest = {**latest, "wind_history": [history_by_time[stamp] for stamp in history_times[-_HISTORY_LIMIT:]]}
                 station_readings[group] = latest
+        _cache = updated
         _cached_until = time.monotonic() + _CACHE_FOR
+        return _cache
+
+
+def rio_calibration_stations(lat: float, lon: float, radius_km: float) -> list[Station]:
+    return [
+        Station(
+            station_id=buoy["id"], source=PORTOS_RIO_SOURCE, country="BR",
+            lat=buoy["lat"], lon=buoy["lon"], external_id=str(_STATION_IDS[buoy["id"]]),
+            station_type="buoy" if buoy["station_type"] == "coastal_buoy" else "coastal",
+        )
+        for buoy in _BUOYS
+        if buoy["id"] in RIO_WIND_STATIONS and haversine_km(lat, lon, buoy["lat"], buoy["lon"]) <= radius_km
+    ]
+
+
+def rio_calibration_observations(station_ids: set[str], start: datetime, end: datetime) -> list[Observation]:
+    """Use the closest complete wind report to each UTC forecast hour per station."""
+    now = datetime.now(UTC)
+    selected = RIO_WIND_STATIONS.keys() & station_ids
+    start = max(start, now - _LOOKBACK)
+    end = min(end, now)
+    if not selected or start > end:
+        return []
+
+    cached = _refresh(now)
+    observations = []
+    for station_id in sorted(selected):
+        wind = cached.get(_STATION_IDS[station_id], {}).get("wind", {})
+        by_hour: dict[datetime, Observation] = {}
+        for row in wind.get("wind_history", []):
+            stamp, direction = row["time_utc"], row["obs_wd_deg"]
+            if direction is None or not start <= stamp <= end:
+                continue
+            hour = (stamp + timedelta(minutes=30)).replace(minute=0, second=0, microsecond=0)
+            previous = by_hour.get(hour)
+            if previous is None or abs(stamp - hour) < abs(previous.time_utc - hour):
+                by_hour[hour] = Observation(station_id, PORTOS_RIO_SOURCE, stamp, row["obs_ws_ms"], direction)
+        observations.extend(by_hour.values())
+    return observations
 
 
 async def rio_buoys() -> dict:
     """Return independent observation times and keep source links during outages."""
     now = datetime.now(UTC)
-    await _refresh(now)
+    cached = await asyncio.to_thread(_refresh, now)
     buoys = []
     for buoy in _BUOYS:
-        entry = {**buoy, "status": "source_link", "context_only": True}
+        entry = {**buoy, "status": "source_link", "context_only": buoy["id"] not in RIO_WIND_STATIONS}
         times = []
-        for group, reading in _cache.get(_STATION_IDS.get(buoy["id"]), {}).items():
+        for group, reading in cached.get(_STATION_IDS.get(buoy["id"]), {}).items():
             instant = reading[f"{group}_time_utc"]
             age = now - instant
             if age <= _LOOKBACK:

@@ -108,15 +108,12 @@ def test_partial_sma_batch_fills_history_without_losing_a_report(monkeypatch):
     async def fetch(_client, station_id, now):
         return coastal._readings(next(batches), station_id, now) if station_id == 20 else {}
 
-    async def refresh_twice():
-        await coastal._refresh(NOW)
-        monkeypatch.setattr(coastal, "_cached_until", 0.0)
-        await coastal._refresh(NOW)
-
     monkeypatch.setattr(coastal, "_cache", {})
     monkeypatch.setattr(coastal, "_cached_until", 0.0)
     monkeypatch.setattr(coastal, "_fetch_station", fetch)
-    asyncio.run(refresh_twice())
+    coastal._refresh(NOW)
+    monkeypatch.setattr(coastal, "_cached_until", 0.0)
+    coastal._refresh(NOW)
     wind = coastal._cache[20]["wind"]
     assert wind["wind_time_utc"] == datetime(2026, 11, 29, 13, 30, tzinfo=UTC)
     assert [row["time_utc"].hour for row in wind["wind_history"]] == [12, 13, 13]
@@ -124,8 +121,8 @@ def test_partial_sma_batch_fills_history_without_losing_a_report(monkeypatch):
 
 
 def test_source_links_and_group_freshness_on_unavailable_station(monkeypatch):
-    async def skip(_now):
-        pass
+    def skip(_now):
+        return coastal._cache
 
     monkeypatch.setattr(coastal, "_refresh", skip)
     now = datetime.now(UTC)
@@ -138,7 +135,8 @@ def test_source_links_and_group_freshness_on_unavailable_station(monkeypatch):
     }})
     buoys = {row["id"]: row for row in asyncio.run(coastal.rio_buoys())["buoys"]}
     assert buoys.keys() == {"CDRJ-1", "RJ-3", "RJ-4", "SANTA-CRUZ"}
-    assert all(buoy["context_only"] and buoy["source_url"].startswith("https://") for buoy in buoys.values())
+    assert all(buoy["source_url"].startswith("https://") for buoy in buoys.values())
+    assert {key for key, buoy in buoys.items() if not buoy["context_only"]} == {"RJ-4", "SANTA-CRUZ"}
     assert buoys["CDRJ-1"]["archive_url"].endswith(".xlsx")
     assert buoys["CDRJ-1"]["status"] == "source_link"
     assert "wave_height_m" not in buoys["CDRJ-1"]
@@ -147,3 +145,49 @@ def test_source_links_and_group_freshness_on_unavailable_station(monkeypatch):
     assert buoys["RJ-4"]["time_utc"] == buoys["RJ-4"]["wind_time_utc"]
     assert [row["obs_ws_ms"] for row in buoys["RJ-4"]["wind_history"]] == [4.5]
     assert "wind_history" not in buoys["RJ-3"]
+
+
+def test_calibration_and_async_overview_share_one_full_resolution_batch(monkeypatch):
+    hour = datetime.now(UTC).replace(minute=0, second=0, microsecond=0) - timedelta(hours=1)
+    asked = []
+
+    def at(code, value, minutes):
+        return {"data_type_id": code, "data_value": value, "date_time": (hour + timedelta(minutes=minutes)).isoformat()}
+
+    async def fetch(_client, station_id, now):
+        asked.append(station_id)
+        if station_id == 20:
+            data = sample_batch(20, at(4434, 8, -15), at(4434, 12, 0), at(4434, 15, 20),
+                                at(4425, 90, 0), at(4425, 80, -15), at(4434, 20, -70), at(4425, 100, -70))
+            return coastal._readings(data, station_id, now)
+        if station_id == 4:
+            return coastal._readings(sample_batch(4, at(4240, 7, 0)), station_id, now)
+        return {}
+
+    async def both():
+        return await asyncio.gather(
+            coastal.rio_buoys(),
+            asyncio.to_thread(coastal.rio_calibration_observations,
+                              {"RJ-4", "SANTA-CRUZ", "RJ-3"}, hour - timedelta(minutes=30), hour + timedelta(minutes=30)),
+        )
+
+    monkeypatch.setattr(coastal, "_cache", {})
+    monkeypatch.setattr(coastal, "_cached_until", 0.0)
+    monkeypatch.setattr(coastal, "_fetch_station", fetch)
+    overview, observations = asyncio.run(both())
+
+    assert sorted(asked) == [4, 8, 20]
+    by_station = {row["id"]: row for row in overview["buoys"]}
+    assert len(by_station["RJ-4"]["wind_history"]) == 4
+    assert len(by_station["SANTA-CRUZ"]["wind_history"]) == 1
+    assert [(row.station_id, row.source, row.time_utc, row.ws_ms, row.wd_deg) for row in observations] == [
+        ("RJ-4", coastal.PORTOS_RIO_SOURCE, hour, 12 * (1852 / 3600), 90),
+    ]
+
+
+def test_calibration_stations_include_the_two_live_wind_sources_within_range():
+    rj4 = coastal.RIO_WIND_STATIONS["RJ-4"]
+    stations = coastal.rio_calibration_stations(*rj4, 10)
+    assert {row.station_id: row.station_type for row in stations} == {"RJ-4": "buoy", "SANTA-CRUZ": "coastal"}
+    assert all(row.country == "BR" and row.source == coastal.PORTOS_RIO_SOURCE for row in stations)
+    assert [row.station_id for row in coastal.rio_calibration_stations(*rj4, 1)] == ["RJ-4"]

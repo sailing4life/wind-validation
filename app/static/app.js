@@ -243,11 +243,6 @@ async function loadLocationSnapshot() {
     const snapshot = await r.json();
     if (requestId !== snapshotRequest || selectedLocationRecord?.id !== location.id) return;
     const hasData = snapshot.forecast && snapshot.validation;
-    if (hasData && typeof rioPointSelected === 'function' && rioPointSelected() &&
-        snapshot.forecast.calibration?.evidence_policy !== 'rio_water_only') {
-      freshness.textContent = 'Waiting for the first Rio forecast with the updated sources. Use Load Forecast to run it now.';
-      return;
-    }
     if (hasData && snapshot.computed_at_utc !== snapshotComputedAt) {
       const viewingAnalysis = document.getElementById('tab-validation').classList.contains('active');
       if (!preserveManualAnalysis && (!viewingAnalysis || !latestSeries.length)) renderValidationResult(snapshot.validation, {loadForecast: false});

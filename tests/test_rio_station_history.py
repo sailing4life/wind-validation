@@ -6,8 +6,10 @@ from fastapi.testclient import TestClient
 
 from app import main, rio_buoys
 from app.catalog import default_model_catalog
+from app.config import Settings
 from app.domain import ForecastValue, Station
 from app.monitoring import LocationMonitoringService
+from app.observation_broker import ObservationBroker
 
 
 def test_station_history_uses_only_exact_causal_archives(monkeypatch):
@@ -55,7 +57,7 @@ def test_station_history_uses_only_exact_causal_archives(monkeypatch):
     assert store.load_forecasts.call_count == 1
 
 
-def test_rio_monitoring_collects_coastal_forecasts_without_adding_calibration_stations():
+def test_rio_monitoring_collects_forecasts_at_airport_and_coastal_stations(monkeypatch):
     airport = Station("METAR_SBRJ", "metar", "BR", -22.91, -43.16, station_type="metar")
     repo = SimpleNamespace(point_country=lambda *_: "BR", stations=[], models=default_model_catalog())
     source = SimpleNamespace(fetch_forecast_with_extras=Mock(return_value=[]))
@@ -65,7 +67,9 @@ def test_rio_monitoring_collects_coastal_forecasts_without_adding_calibration_st
         settings=SimpleNamespace(forecast_weight_hours=6), validate_point=Mock(return_value={}),
         forecast_point=Mock(return_value={"models": [{"hours": [{"time_utc": "2026-11-29T10:00:00Z"}]}]}),
     )
-    observation_broker = SimpleNamespace(list_stations=Mock(return_value=[airport]))
+    observation_broker = ObservationBroker(repo, Settings(live_observations_enabled=True))
+    metar = SimpleNamespace(list_stations=Mock(return_value=[airport]))
+    monkeypatch.setattr(observation_broker, "_source_order", lambda country: [metar])
     service = LocationMonitoringService(repo, SimpleNamespace(openmeteo=source), observation_broker, validation, store)
     location = {"id": 1, "lat": -22.9276, "lon": -43.1648, "radius_km": 30}
 
@@ -74,5 +78,5 @@ def test_rio_monitoring_collects_coastal_forecasts_without_adding_calibration_st
     expected_coords = {(location["lat"], location["lon"]), (airport.lat, airport.lon), *rio_buoys.RIO_WIND_STATIONS.values()}
     assert source.fetch_forecast_with_extras.called
     assert all(set(call.args[1]) == expected_coords for call in source.fetch_forecast_with_extras.call_args_list)
-    assert repo.stations == [airport]
-    observation_broker.list_stations.assert_called_once_with("BR", location["lat"], location["lon"], 30)
+    assert {station.station_id for station in repo.stations} == {airport.station_id, *rio_buoys.RIO_WIND_STATIONS}
+    metar.list_stations.assert_called_once_with(repo, location["lat"], location["lon"], 30)

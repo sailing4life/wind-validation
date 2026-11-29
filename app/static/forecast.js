@@ -1143,16 +1143,12 @@ function renderNowStations(validation) {
     const station = (validation?.stations_used || []).find(s => s.station_id === point.station_id);
     const rioAirportName = typeof rioPointSelected === 'function' && rioPointSelected()
       ? { METAR_SBRJ: 'Santos Dumont', METAR_SBGL: 'Galeão' }[point.station_id] : '';
-    const coastal = point.context_only || station?.context_only || !!rioAirportName;
     const stationName = station?.name || rioAirportName || point.station_id;
-    const hasSeries = !coastal || (validation?.station_series || []).some(s => s.station_id === point.station_id);
-    const item = document.createElement(hasSeries ? 'button' : 'div');
-    item.className = `fc-now-station${hasSeries ? '' : ' fc-now-reference'}`;
-    if (hasSeries) {
-      item.type = 'button';
-      item.addEventListener('click', () => openForecastStation(point.station_id));
-      item.setAttribute('aria-label', `View observed and forecast wind at ${stationName}`);
-    }
+    const item = document.createElement('button');
+    item.className = 'fc-now-station';
+    item.type = 'button';
+    item.addEventListener('click', () => openForecastStation(point.station_id));
+    item.setAttribute('aria-label', `View observed and forecast wind at ${stationName}`);
     const name = document.createElement('span'); name.className = 'fc-now-name'; name.textContent = stationName;
     const wind = document.createElement('span'); wind.className = 'fc-now-wind';
     wind.textContent = Number.isFinite(point.ws_ms) ? `${(point.ws_ms * MS_TO_KT).toFixed(1)} kt` : '—';
@@ -1162,11 +1158,11 @@ function renderNowStations(validation) {
     }
     const age = document.createElement('span'); age.className = 'fc-now-age'; age.textContent = `${point.source || 'Station'} · ${fcAge(point.time_utc)}`;
     age.title = fcLocalTime(point.time_utc);
-    if (Date.now() - new Date(point.time_utc).getTime() > (coastal ? 90 : 180) * 60000) {
+    if (Date.now() - new Date(point.time_utc).getTime() > (rioAirportName ? 90 : 180) * 60000) {
       age.classList.add('is-stale'); age.textContent += ' · stale';
     }
     const hint = document.createElement('span'); hint.className = 'fc-now-hint';
-    hint.textContent = coastal ? `Airport reference${hasSeries ? ' · observed vs forecast ↗' : ''}` : 'Observed vs forecast ↗';
+    hint.textContent = rioAirportName ? 'Airport wind station · history ↗' : 'Observed vs forecast ↗';
     item.append(name, wind, age, hint); container.append(item);
   });
   appendObservationCredits(container, [...latest.values()]);
@@ -1179,7 +1175,6 @@ function renderBiasSummary() {
   const cal = forecastData?.calibration || {};
   const drift = cal.drift || {};
   let summary = forecastData ? `Bias: ${fcBiasSource(cal)}.` : 'Current correction is assessed separately from the analysis history.';
-  if (cal.evidence_policy === 'rio_water_only' && cal.bias_source === 'raw') summary += ' Bay correction requires recent, representative on-water measurements.';
   if (cal.latest_observation_utc) summary += ` Latest observation ${fcAge(cal.latest_observation_utc)}.`;
   if (Number.isFinite(drift.delta_speed_ms)) {
     summary += ` Recent bias change: ${fcSigned(drift.delta_speed_ms * MS_TO_KT)} kt`;

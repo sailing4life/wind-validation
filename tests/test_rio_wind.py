@@ -78,7 +78,7 @@ def test_rio_now_shares_one_station_poll_and_keeps_original_time(monkeypatch):
     assert first["observation_points"] == second["observation_points"]
     point, = first["observation_points"]
     assert point["time_utc"] == observation_at
-    assert point["context_only"] is True
+    assert not point.get("context_only")
     assert first["observation_history"] == second["observation_history"]
     assert [sample["time_utc"] for sample in first["observation_history"][station.station_id]] == [
         earlier, observation_at,
@@ -86,27 +86,34 @@ def test_rio_now_shares_one_station_poll_and_keeps_original_time(monkeypatch):
     fetch.assert_called_once()
 
 
-def test_rio_airports_remain_visible_and_experimental_runs_never_enter_the_blend(monkeypatch):
+def test_rio_airport_pairs_correct_the_forecast_without_blending_experimental_runs(monkeypatch):
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW.astimezone(tz) if tz is not None else NOW.replace(tzinfo=None)
+
+    monkeypatch.setattr("app.services.datetime", FixedClock)
     monkeypatch.setattr("app.services.fetch_eps_sigma", lambda *args: {})
-    now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+    now = NOW
     run = now - timedelta(hours=10)
     airport = RIO_METAR_STATIONS[0]
     repo = InMemoryRepository()
     repo.forecasts = [
-        ForecastValue("ecmwf_global", run, now - timedelta(hours=ago), airport.lat, airport.lon, 0, -2)
-        for ago in range(4)
+        ForecastValue("ecmwf_global", run, now - timedelta(hours=ago), airport.lat, airport.lon, 0, -6)
+        for ago in range(6)
     ]
     airport_rows = [
-        Observation(airport.station_id, airport.source, now - timedelta(hours=ago), 10, 0)
-        for ago in range(4)
+        Observation(airport.station_id, airport.source, now - timedelta(hours=ago), 4, 20)
+        for ago in range(6)
     ]
     broker = SimpleNamespace(list_stations=lambda *args: [airport],
                              get_observations=lambda *args: (airport_rows, [airport.source]))
     valid = now + timedelta(hours=1)
     # The GFS source is unavailable and WRF is deliberately divergent.
     adapter = SimpleNamespace(fetch_forecast_with_extras=lambda model, *args: [
-        ForecastValue(model.model_id, run, valid, *RIO, 0, -speed, fetched_at_utc=run)
-        for mid, speed in (("ecmwf_global", 4), ("icon_global", 6)) if model.model_id == mid
+        ForecastValue(model.model_id, run, hour, *RIO, 0, -speed, fetched_at_utc=run)
+        for mid, speed in (("ecmwf_global", 6), ("icon_global", 8)) if model.model_id == mid
+        for hour in (valid, now + timedelta(hours=8))
     ])
     archive = [
         ForecastValue("wrf_rio", run, valid, *RIO, 0, -30, fetched_at_utc=run),
@@ -121,18 +128,21 @@ def test_rio_airports_remain_visible_and_experimental_runs_never_enter_the_blend
     )
     service = ValidationService(repo, broker, adapter, Settings(min_samples=2), store=store)
     validation = service.validate_point(*RIO, 6, 50, fetch_historical_forecasts=False)
-    assert validation["stations_used"][0]["context_only"] is True
+    assert not validation["stations_used"][0].get("context_only")
     assert validation["observation_points"][0]["time_utc"] == now
-    assert validation["winner_model_id"] is None
-    assert all(score["n_samples"] == 0 for score in validation["models"])
+    assert validation["winner_model_id"] == "ecmwf_global"
+    assert next(score for score in validation["models"] if score["model_id"] == "ecmwf_global")["n_samples"] == 6
 
     result = service.forecast_point(*RIO, "", 0, validation["query_id"], 48)
     response = ForecastResponse.model_validate(result)
-    assert response.calibration["evidence_policy"] == "rio_water_only"
-    assert response.calibration["bias_source"] == "raw"
-    assert response.blend.hours[0].ws_ms == pytest.approx(5)
+    assert response.calibration["bias_source"] == "recent_6h"
+    early, late = response.blend.hours
+    assert 4 < early.ws_ms < late.ws_ms < 6
+    assert 0 < late.wd_deg < early.wd_deg < 20
     models = {model.model_id: model for model in response.models}
     assert set(models) == {"ecmwf_global", "icon_global", "wrf_rio"}
+    assert models["ecmwf_global"].hours[0].ws_ms == 6
+    assert models["ecmwf_global"].hours[0].corrected_ws_ms == pytest.approx(early.ws_ms)
     assert models["wrf_rio"].comparison_only
     assert models["wrf_rio"].run_time_utc == run
     assert models["wrf_rio"].fetched_at_utc == run

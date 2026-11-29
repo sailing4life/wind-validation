@@ -90,6 +90,13 @@ globalThis.overviewMap = (() => {
     ].filter(Boolean).join(' · ');
   }
 
+  function stationWindReading(point, maxAge) {
+    const text = windText(windSpeed(point?.ws_ms), point?.wd_deg, windSpeed(point?.gust_ms));
+    return text && point?.time_utc ? {
+      name: 'Wind', time: point.time_utc, values: [text], stale: Date.now() - Date.parse(point.time_utc) > maxAge * 60_000,
+    } : null;
+  }
+
   function icon(kind, label, direction, status = '') {
     const badge = document.createElement('div');
     badge.className = `overview-map-badge overview-map-badge--${kind}${status ? ` is-${status}` : ''}`;
@@ -166,6 +173,7 @@ globalThis.overviewMap = (() => {
     const history = new Map();
     const series = new Map();
     const stations = new Map((evidence?.stations_used || []).map(station => [station.station_id, station]));
+    const marineStations = new Map((coastal?.buoys || []).map(station => [station.id, station]));
     const addWindPoint = (id, point) => {
       if (!isObservedWind(point)) return;
       if (!history.has(id)) history.set(id, new Map());
@@ -184,45 +192,51 @@ globalThis.overviewMap = (() => {
     for (const [id, points] of Object.entries(coastal?.observation_history || {})) {
       for (const point of points) addWindPoint(id, point);
     }
-    const ids = [...new Set([...newest.keys(), ...stations.keys(), ...history.keys()])];
+    const ids = [...new Set([...newest.keys(), ...stations.keys(), ...history.keys()])].filter(id => !marineStations.has(id));
     const rows = ids.map(id => {
       const point = newest.get(id);
       const station = stations.get(id);
-      const airport = point?.station_type === 'airport' || station?.station_type === 'airport' || !!weatherNames[id];
-      const maxAge = airport ? coastal?.fresh_for_minutes || 90 : 180;
-      const speed = windSpeed(point?.ws_ms);
-      const direction = point?.wd_deg;
-      const text = windText(speed, direction, windSpeed(point?.gust_ms));
+      const stationType = point?.station_type || station?.station_type;
+      const airport = stationType === 'airport' || !!weatherNames[id];
+      const marine = stationType === 'coastal_buoy' || stationType === 'coastal_station';
+      const reading = stationWindReading(point, airport ? coastal?.fresh_for_minutes || 90 : marine ? 120 : 180);
       return {
         id, name: station?.name || weatherNames[id] || id,
-        kind: airport ? 'airport' : 'station', coords: pointCoordinates(point) || pointCoordinates(station),
-        detail: airport ? 'Airport wind reference' : 'Wind observation', provider: point?.source || station?.source,
-        referenceOnly: airport || point?.context_only || station?.context_only,
+        kind: airport ? 'airport' : marine ? 'coastal' : 'station',
+        coords: pointCoordinates(point) || pointCoordinates(station),
+        detail: airport ? 'Airport wind station' : marine ? 'Coastal wind station' : 'Wind observation',
+        provider: point?.source || station?.source,
         windHistory: [...(history.get(id)?.values() || [])], stationSeries: series.get(id) || [],
-        sensorTypes: ['wind'], speed, direction,
-        readings: text && point?.time_utc ? [{
-          name: 'Wind', time: point.time_utc, values: [text], stale: Date.now() - Date.parse(point.time_utc) > maxAge * 60_000,
-        }] : [],
+        sensorTypes: ['wind'], speed: windSpeed(point?.ws_ms), direction: point?.wd_deg,
+        readings: reading ? [reading] : [],
       };
     });
 
-    for (const station of coastal?.buoys || []) {
-      const windHistory = (station.wind_history || []).filter(isObservedWind);
+    for (const [id, station] of marineStations) {
+      for (const point of station.wind_history || []) addWindPoint(id, point);
       const latestWind = {
         time_utc: station.wind_time_utc,
         obs_ws_ms: Number.isFinite(station.wind_speed_kt) ? station.wind_speed_kt / knotsPerMetrePerSecond : null,
         obs_wd_deg: station.wind_direction_deg,
       };
-      if (isObservedWind(latestWind) && !windHistory.some(point => Date.parse(point.time_utc) === Date.parse(latestWind.time_utc))) {
-        windHistory.push(latestWind);
-      }
+      if (!history.get(id)?.has(Date.parse(latestWind.time_utc))) addWindPoint(id, latestWind);
+      const point = newest.get(id);
+      const validationWind = stationWindReading(point, 120);
+      const coastalReadings = rioBuoyReadings(station);
+      const coastalWind = coastalReadings.find(reading => reading.name === 'Wind');
+      const useValidationWind = validationWind && (!coastalWind || Date.parse(validationWind.time) > Date.parse(coastalWind.time));
+      const readings = useValidationWind
+        ? [validationWind, ...coastalReadings.filter(reading => reading.name !== 'Wind')] : coastalReadings;
+      const windHistory = [...(history.get(id)?.values() || [])];
       rows.push({
-        id: station.id, name: station.name, kind: 'coastal', coords: pointCoordinates(station),
-        detail: station.exposure || 'Coastal reference', provider: station.source, sourceUrl: station.source_url,
-        archiveUrl: station.archive_url, archiveLabel: station.archive_label, referenceOnly: true,
-        sensorTypes: station.observes || [], readings: rioBuoyReadings(station), sourceOnly: station.status === 'source_link',
-        windHistory, stationSeries: series.get(station.id) || [],
-        speed: station.wind_speed_kt, direction: station.wind_direction_deg, waveHeight: station.wave_height_m,
+        id, name: station.name, kind: 'coastal', coords: pointCoordinates(station),
+        detail: station.exposure || 'Coastal station', provider: station.source, sourceUrl: station.source_url,
+        archiveUrl: station.archive_url, archiveLabel: station.archive_label,
+        sensorTypes: station.observes || [], knownSensors: true, readings,
+        sourceOnly: station.status === 'source_link' && !readings.length && !windHistory.length,
+        windHistory, stationSeries: series.get(id) || [],
+        speed: useValidationWind ? windSpeed(point.ws_ms) : station.wind_speed_kt,
+        direction: useValidationWind ? point.wd_deg : station.wind_direction_deg, waveHeight: station.wave_height_m,
       });
     }
     return rows;
@@ -310,7 +324,7 @@ globalThis.overviewMap = (() => {
           body.append(cardText('small', 'overview-observation-missing', `No ${kind} report`));
         }
       }
-      if (row.kind === 'coastal' && row.sensorTypes.length) {
+      if (row.knownSensors && row.sensorTypes.length) {
         if (!row.sensorTypes.includes('wind') && !row.readings.some(reading => reading.name === 'Wind')) {
           body.append(cardText('small', 'overview-observation-detail', 'No wind sensor'));
         }
@@ -358,10 +372,10 @@ globalThis.overviewMap = (() => {
     cards.className = 'overview-observation-cards';
     for (const row of rows) cards.append(observationCard(row));
     host.append(cards);
-    if (rows.some(row => row.referenceOnly)) {
+    if (rows.some(row => row.kind === 'airport' || row.kind === 'coastal')) {
       const note = document.createElement('p');
       note.className = 'overview-observation-note';
-      note.textContent = 'Airport and coastal references are excluded from race-area calibration.';
+      note.textContent = 'Calibration uses nearby wind measurements, including airport and coastal stations, when matching archived forecasts are available.';
       host.append(note);
     }
     return true;

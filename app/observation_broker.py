@@ -8,10 +8,11 @@ from .cache import TTLCache
 from .config import Settings
 from .dublin_bay_adapter import DublinBayBuoyAdapter
 from .domain import Observation, Station
-from .geo import haversine_km
+from .geo import haversine_km, is_rio_bay
 from .qc import qc_observations
 from .repositories import InMemoryRepository
 from .regional_adapters import ImgwAdapter, NdbcAdapter, RwsAdapter, SmhiAdapter, VivaAdapter
+from .rio_buoys import PORTOS_RIO_SOURCE, rio_calibration_observations, rio_calibration_stations
 
 
 class ObservationBroker:
@@ -66,6 +67,8 @@ class ObservationBroker:
                 if row.station_id not in seen:
                     seen.add(row.station_id)
                     stations.append(row)
+        if country == "BR" and self.settings.live_observations_enabled and is_rio_bay(lat, lon):
+            stations.extend(row for row in rio_calibration_stations(lat, lon, radius_km) if row.station_id not in seen)
         return stations
 
     def get_observations(
@@ -82,13 +85,18 @@ class ObservationBroker:
             if source_rows:
                 rows.extend(source_rows)
                 provenance.append(adapter.source_name)
+        if country == "BR" and self.settings.live_observations_enabled:
+            coastal = rio_calibration_observations(station_ids, start, end)
+            if coastal:
+                rows.extend(coastal)
+                provenance.append(PORTOS_RIO_SOURCE)
 
         cleaned = qc_observations(rows, start, end)
         passed = [r for r in cleaned if r.qc_passed]
         return passed, provenance
 
     def rio_now(self, lat: float, lon: float, radius_km: float) -> dict:
-        """Latest airport context, independent of the followed forecast schedule."""
+        """Latest airport wind readings, independent of the followed forecast schedule."""
         with self._rio_now_lock:
             cached = self._rio_now_cache.get("rio")
             if cached is None:
@@ -127,7 +135,6 @@ class ObservationBroker:
                 "wd_deg": row.wd_deg,
                 "gust_ms": row.gust_ms,
                 "station_type": station.station_type,
-                "context_only": True,
             })
         return {
             "checked_at_utc": checked_at, "fresh_for_minutes": 90,

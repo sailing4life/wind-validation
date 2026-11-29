@@ -110,7 +110,7 @@ test('station popups show coastal data and the selected forecast hour stays at t
   assert.ok(f.controller.focusStation('RJ-4'));
   assert.ok(buoy.isPopupOpen());
   const airport = f.observationGroup.layers.find(marker => marker.options.title === 'Santos Dumont');
-  assert.ok(airport.body.children.some(line => line.textContent === 'Airport wind reference'));
+  assert.ok(airport.body.children.some(line => line.textContent === 'Airport wind station'));
 
   f.controller.renderForecast({models: [{model_id: 'gfs_global', hours: [
     {time_utc: later, ws_ms: 8, wd_deg: 120},
@@ -168,7 +168,8 @@ test('Rio observation cards keep individual reading times and availability', () 
   assert.ok(descendants(grid).some(node =>
     node.tag === 'time' && node.dateTime === airportTime && node.className === 'is-stale'));
   assert.ok(descendants(grid).some(node => node.tag === 'button' && node.title === 'Show Ilha do Pai on map'));
-  assert.ok(descendants(f.nowStations).some(node => /excluded from race-area calibration/.test(node.textContent)));
+  const note = descendants(f.nowStations).find(node => node.className === 'overview-observation-note');
+  assert.match(note.textContent, /airport and coastal stations, when matching archived forecasts are available/);
 });
 
 test('wind cards and popups open station history while map focus stays available', () => {
@@ -177,6 +178,7 @@ test('wind cards and popups open station history while map focus stays available
   f.controller.setLocation({lat: -22.923, lon: -43.162, name: 'SSL Rio'});
   const time = '2026-11-28T12:00:00Z';
   const earlier = '2026-11-28T11:00:00Z';
+  const newer = '2026-11-28T12:30:00Z';
   const metar = [
     {time_utc: earlier, obs_ws_ms: 7, obs_wd_deg: 135},
     {time_utc: time, obs_ws_ms: 8, obs_wd_deg: 140},
@@ -186,7 +188,11 @@ test('wind cards and popups open station history while map focus stays available
   const buoySeries = [{time_utc: earlier, gfs_global: 5, model_wd_deg: {gfs_global: 111}}];
   const evidence = {
     station_series: [{station_id: 'METAR_SBRJ', points: metarSeries}],
-    stations_used: [{station_id: 'NO-DATA', name: 'No data', lat: -22.90, lon: -43.26}],
+    stations_used: [
+      {station_id: 'NO-DATA', name: 'No data', lat: -22.90, lon: -43.26},
+      {station_id: 'RJ-4', name: 'RJ-4', station_type: 'coastal_buoy', lat: -22.98, lon: -43.16},
+    ],
+    observation_points: [{station_id: 'RJ-4', time_utc: newer, ws_ms: 2, wd_deg: 125}],
   };
   f.controller.renderValidation(evidence);
   f.controller.renderCoastal({
@@ -204,6 +210,7 @@ test('wind cards and popups open station history while map focus stays available
   });
   assert.ok(f.renderTable(evidence));
   const grid = descendants(f.nowStations).find(node => node.className === 'overview-observation-cards');
+  assert.equal(descendants(grid).filter(node => node.className === 'overview-observation-title' && node.textContent === 'RJ-4').length, 1);
   const button = title => descendants(grid).find(node => node.tag === 'button' && node.title === title);
   button('Open wind history for Santos Dumont').click();
   assert.deepEqual(f.openedHistories.pop(), {id: 'METAR_SBRJ', name: 'Santos Dumont',
@@ -214,10 +221,12 @@ test('wind cards and popups open station history while map focus stays available
   mapButton.click();
   const buoy = f.observationGroup.layers.find(marker => marker.options.title === 'RJ-4');
   assert.ok(buoy.isPopupOpen());
+  assert.equal(f.observationGroup.layers.filter(marker => marker.options.title === 'RJ-4').length, 1);
+  assert.ok(buoy.body.children.some(line => line.textContent === 'Wind · 3.9 kt · from 125°'));
   const popupAction = descendants(buoy.body).find(node => node.tag === 'button' && node.textContent === 'Wind history ↗');
   popupAction.click();
   assert.deepEqual(f.openedHistories.pop(), {id: 'RJ-4', name: 'RJ-4', series: buoySeries, archive: true,
-    points: [...buoyWind, {time_utc: time, obs_ws_ms: 1, obs_wd_deg: 130}]});
+    points: [...buoyWind, {time_utc: time, obs_ws_ms: 1, obs_wd_deg: 130}, {time_utc: newer, obs_ws_ms: 2, obs_wd_deg: 125}]});
 
   button('Show Ilha do Pai on map').click();
   const waveOnly = f.observationGroup.layers.find(marker => marker.options.title === 'Ilha do Pai');

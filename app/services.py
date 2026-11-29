@@ -42,16 +42,6 @@ _aladin_down_until: float = 0.0
 _RIO_POINT_TOLERANCE_KM = 0.1
 
 
-def _station_can_verify(
-    lat: float, lon: float, station_lat: float, station_lon: float, station_type: str,
-) -> bool:
-    # Use local water measurements for the Rio race forecast. Airports and
-    # shore stations remain visible as context and in station comparisons.
-    return not is_rio_bay(lat, lon) or (
-        station_type in {"buoy", "on_water"} and haversine_km(lat, lon, station_lat, station_lon) <= 15.0
-    )
-
-
 def _fetch_aladin_cz_at_coords(
     coords: list[tuple[float, float]],
     start: datetime,
@@ -430,8 +420,6 @@ class ValidationService:
         for row in rows:
             if haversine_km(lat, lon, row["station_lat"], row["station_lon"]) > 75.0:
                 continue
-            if not _station_can_verify(lat, lon, row["station_lat"], row["station_lon"], row["station_type"]):
-                continue
             relevance = self._station_relevance(
                 lat, lon, row["station_lat"], row["station_lon"], row["station_type"],
                 row["station_source"], nearest_buoy_km,
@@ -569,7 +557,7 @@ class ValidationService:
         for model in candidates:
             for obs in observations:
                 station = stations_by_id.get(obs.station_id)
-                if station is None or not _station_can_verify(lat, lon, station.lat, station.lon, station.station_type):
+                if station is None:
                     continue
 
                 rounded_time = (obs.time_utc + timedelta(minutes=30)).replace(minute=0, second=0, microsecond=0)
@@ -682,7 +670,6 @@ class ValidationService:
                     "wd_deg": obs.wd_deg,
                     "gust_ms": obs.gust_ms,
                     "station_type": station.station_type,
-                    "context_only": not _station_can_verify(lat, lon, station.lat, station.lon, station.station_type),
                 }
             )
 
@@ -807,7 +794,6 @@ class ValidationService:
                     "elevation_m": s.elevation_m,
                     "included": True,
                     "station_type": s.station_type,
-                    "context_only": not _station_can_verify(lat, lon, s.lat, s.lon, s.station_type),
                 }
                 for s in stations
             ],
@@ -1038,8 +1024,6 @@ class ValidationService:
             "evidence_end_utc": context.get("evidence_end_utc"),
             "drift": drift, "per_model": per_model,
         })
-        if rio_bay:
-            calibration_summary["evidence_policy"] = "rio_water_only"
         # Keep the legacy scalar response consistent with the actual first
         # blend hour (model minus corrected), never with an analysis request.
         bias_ws_ms = 0.0

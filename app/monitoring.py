@@ -7,8 +7,6 @@ import threading
 from datetime import date, datetime, timedelta, timezone
 
 from .catalog import select_candidate_models
-from .geo import is_rio_bay
-from .rio_buoys import RIO_WIND_STATIONS
 
 logger = logging.getLogger("wind_validation.monitoring")
 UTC = timezone.utc
@@ -125,11 +123,7 @@ class LocationMonitoringService:
         stations = self.observation_broker.list_stations(country, lat, lon, radius)
         known = {s.station_id for s in self.repo.stations}
         self.repo.stations.extend(s for s in stations if s.station_id not in known)
-        coords = {(lat, lon)} | {(s.lat, s.lon) for s in stations}
-        if is_rio_bay(lat, lon):
-            # These locations provide chart context without entering wind calibration.
-            coords.update(RIO_WIND_STATIONS.values())
-        forecast_coords = sorted(coords)
+        forecast_coords = sorted({(lat, lon)} | {(s.lat, s.lon) for s in stations})
         candidates, _ = select_candidate_models(lat=lat, lon=lon, catalog=self.repo.models,
                                                 coverage_availability={}, missing_threshold=1.0)
         start = now.replace(minute=0, second=0, microsecond=0)
