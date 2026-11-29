@@ -11,7 +11,7 @@ window.briefingSynopticMap = (() => {
   const lineStyles = {
     cold: ['Cold front', '#1659bc'],
     warm: ['Warm front', '#be302b'],
-    stationary: ['Stationary front', '#1659bc', '10 10'],
+    stationary: ['Stationary front', '#1659bc', '8 8'],
     occluded: ['Occluded front', '#803f96'],
     front: ['Front', '#34485b'],
     itcz: ['ITCZ', '#82521e', '7 7'],
@@ -59,19 +59,21 @@ window.briefingSynopticMap = (() => {
       L.circleMarker(points[0], {
         radius: 6, weight: 1.5, color: '#fff', fillColor: isHigh ? '#1659bc' : '#be302b', fillOpacity: 1,
       }).bindTooltip(`${isHigh ? 'H' : 'L'}${hpa ? ` ${hpa} hPa` : ''}`, {
-        permanent: true, direction: isHigh ? 'top' : 'bottom', offset: [0, isHigh ? -5 : 5],
+        permanent: true, direction: 'bottom', offset: [0, 5],
         className: 'bf-synoptic-pressure-label',
       }).addTo(layer);
       return;
     }
     const [label, color, dashArray] = lineStyles[kind];
-    const style = {color, weight: 3, opacity: 0.92, dashArray};
+    const style = {color, weight: kind === 'itcz' ? 3 : 4, opacity: 0.96, dashArray};
     const shape = points.length > 1
       ? L.polyline(points, style)
       : L.circleMarker(points[0], {radius: 4, ...style, fillOpacity: 0.85, fillColor: color});
-    shape.bindTooltip(label, {permanent: true, direction: 'top', className: 'bf-synoptic-feature'}).addTo(layer);
+    shape.bindTooltip(label, {
+      permanent: true, direction: 'top', offset: [0, -9], className: 'bf-synoptic-feature',
+    }).addTo(layer);
     if (kind === 'stationary' && points.length > 1) {
-      L.polyline(points, {...style, color: '#be302b', dashOffset: '10', interactive: false}).addTo(layer);
+      L.polyline(points, {...style, color: '#be302b', dashOffset: '8', interactive: false}).addTo(layer);
     }
   }
 
@@ -88,7 +90,7 @@ window.briefingSynopticMap = (() => {
       return false;
     }
     if (!chart) {
-      const map = L.map(host, {scrollWheelZoom: false, minZoom: 2});
+      const map = L.map(host, {scrollWheelZoom: false, minZoom: 2, zoomSnap: 0.25});
       L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
         maxZoom: 18, attribution: '&copy; OpenStreetMap contributors',
       }).addTo(map);
@@ -108,7 +110,11 @@ window.briefingSynopticMap = (() => {
       .bindTooltip('Rio', {permanent: true, direction: 'left', offset: [-5, 0], className: 'bf-synoptic-rio-label'})
       .addTo(chart.layer);
     features.forEach(feature => addFeature(chart.layer, feature));
-    chart.map.fitBounds(L.latLngBounds([RIO, ...features.flatMap(feature => feature.points)]), {padding: [34, 24], maxZoom: 6});
+    const frontsAndCenters = features.filter(feature => feature.kind !== 'itcz');
+    const focus = frontsAndCenters.length ? frontsAndCenters : features;
+    chart.map.fitBounds(L.latLngBounds([RIO, ...focus.flatMap(feature => feature.points)]), {
+      padding: [44, 38], maxZoom: 6,
+    });
     return true;
   }
 

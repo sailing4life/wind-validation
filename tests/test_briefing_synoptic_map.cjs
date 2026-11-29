@@ -56,6 +56,7 @@ test('plots only current analysis positions and preserves all reported vertices'
   assert.equal(lines.length, 3, 'stationary front has alternating strokes plus the ITCZ');
   assert.equal(JSON.stringify(lines[0].coordinates), '[[-24,-29],[-25,-21]]');
   assert.equal(JSON.stringify(lines[2].coordinates), '[[6,-20],[5,-30],[6,-40],[5,-50]]');
+  assert.equal(chart.bounds.length, 5, 'the initial view fits Rio, fronts and pressure centers');
   controller.render(host, bulletin);
   assert.equal(chart.moved, 1, 'an unchanged bulletin keeps the user map view');
 });
