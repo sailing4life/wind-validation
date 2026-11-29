@@ -12,7 +12,6 @@ function selectForecastView(name) {
   document.querySelectorAll('[data-forecast-panel]').forEach(panel => {
     panel.hidden = panel.dataset.forecastPanel !== name;
   });
-  globalThis.overviewMap?.sync();
   if (name === 'weather') {
     document.getElementById('wxDetails').open = true;
     if (forecastData && typeof renderWeatherTab === 'function') renderWeatherTab();
@@ -155,7 +154,7 @@ document.querySelectorAll('[data-forecast-view]').forEach((button, index, button
 document.getElementById('fcExploreCharts').addEventListener('click', event => {
   event.preventDefault(); selectForecastView('charts'); document.getElementById('fcViewCharts').focus();
 });
-document.getElementById('fcChartView').addEventListener('change', () => { renderForecastWorkspace(); resizeForecastCharts(); });
+document.getElementById('fcChartView').addEventListener('change', () => selectForecastView('charts'));
 document.getElementById('fcDetailModel').addEventListener('change', renderForecastStation);
 document.getElementById('fcDetailClose').addEventListener('click', () => document.getElementById('fcDetailDialog').close());
 document.getElementById('fcDetailDialog').addEventListener('click', event => {

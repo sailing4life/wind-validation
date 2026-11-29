@@ -1831,27 +1831,29 @@ a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .overview-hour time, .overview-hour small { color: var(--ink-muted); font-size: 10px; font-weight: 500; }
 .overview-hour strong { font-size: 17px; font-weight: 650; }
 .overview-observations .fc-now-stations { margin: 0 10px 10px; gap: 12px 20px; }
-.overview-observations .fc-now-stations:has(table) { display: block; margin-inline: 0; overflow: auto; }
-.overview-observations table { width: 100%; min-width: 580px; border-collapse: collapse; font-size: 12px; }
-.overview-observations :is(th, td) { text-align: left; padding: 9px 11px; border-bottom: 1px solid var(--line); vertical-align: top; }
-.overview-observations th { color: var(--ink-muted); }
-.overview-observations td small { display: block; margin-top: 3px; color: var(--ink-muted); }
-.overview-observations td p { margin: 0 0 4px; }
-.overview-observations td .is-stale, .overview-observation-missing { color: #81521f; }
-.overview-observation-note { margin: 11px 0 0; color: var(--ink-muted); font-size: 11px; }
-.overview-station-history { margin-left: 8px; }
-.overview-station-focus {
-  border: 0;
-  padding: 0;
-  background: none;
-  color: var(--accent);
-  font-size: 12px;
-  font-weight: 650;
-  text-align: left;
-}
-.overview-station-focus:hover { background: none; text-decoration: underline; }
 .overview-changes summary { cursor: pointer; font-size: 13px; font-weight: 650; }
 .overview-changes[open] summary { margin-bottom: 12px; }
+.fc-view-switcher {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 8px 20px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+  border-bottom: 1px solid var(--line);
+}
+.fc-view-switcher .fc-view-nav { border: 0; }
+.fc-chart-selector {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink-muted);
+  font-size: 11px;
+  margin-bottom: 7px;
+}
+.fc-chart-selector select { min-width: 140px; }
+.fc-chart-toolbar { padding: 16px 0 8px; }
 .bf-synoptic-layout:has(#bfSatelliteSection:not([hidden])) {
   display: grid;
   grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);

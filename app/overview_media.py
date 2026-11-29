@@ -3,20 +3,31 @@
 import asyncio
 import re
 from datetime import UTC, datetime, timedelta
+from io import BytesIO
 from time import monotonic
 
 import httpx
+from PIL import Image, ImageDraw, ImageFont
 
 COR_URL = "https://dashboardradar.cor.rio/"
-SATELLITE_URL = "https://cdn.star.nesdis.noaa.gov/GOES19/ABI/SECTOR/ssa/GEOCOLOR/900x540.jpg"
+NOAA_SECTOR_URL = "https://www.star.nesdis.noaa.gov/GOES/sector.php?sat=G19&sector=ssa"
+NOAA_IMAGE_ROOT = "https://cdn.star.nesdis.noaa.gov/GOES19/ABI/SECTOR/ssa/GEOCOLOR/"
+SATELLITE_URL = NOAA_IMAGE_ROOT + "900x540.jpg"
+NOAA_FRAME = re.compile(r"\b((\d{11})_GOES19-ABI-ssa-GEOCOLOR-3600x2160\.jpg)\b")
+NOAA_FRAME_SIZE = (3600, 2160)
+# Rio de Janeiro (-22.91, -43.20) on NOAA's GOES-19 SSA latitude/longitude grid.
+RIO_PIXEL = (2412, 532)
+RIO_CROP = (1932, 270, 2892, 794)
 # The WGS84 footprint used by COR's Mendanha Leaflet image overlay.
 MENDANHA_BOUNDS = [[-24.8, -46.5], [-20.8, -40.5]]
 RADAR_NAME = re.compile(r"iris-focus(\d{12})\.MAX\d{4}_transparente\.png")
 _RADAR_LOCK = asyncio.Lock()
 _IMAGE_LOCK = asyncio.Lock()
+_RIO_SATELLITE_LOCK = asyncio.Lock()
 _radar_checked = 0.0
 _radar_frame: tuple[datetime, str] | None = None
 _images: dict[str, tuple[float, bytes]] = {}
+_rio_image: tuple[float, bytes | None] = (0.0, None)
 
 
 def _issued_frame(name: str) -> datetime | None:
@@ -65,6 +76,18 @@ async def mendanha_latest(now: datetime | None = None) -> dict | None:
     }
 
 
+async def _image_bytes(client: httpx.AsyncClient, url: str, signature: bytes,
+                       limit: int) -> bytes | None:
+    async with client.stream("GET", url) as response:
+        response.raise_for_status()
+        data = bytearray()
+        async for chunk in response.aiter_bytes():
+            data.extend(chunk)
+            if len(data) > limit:
+                return None
+    return bytes(data) if data.startswith(signature) else None
+
+
 async def _provider_image(url: str, signature: bytes, ttl: int) -> bytes | None:
     async with _IMAGE_LOCK:
         expires, previous = _images.get(url, (0.0, b""))
@@ -72,15 +95,8 @@ async def _provider_image(url: str, signature: bytes, ttl: int) -> bytes | None:
             return previous or None
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(10, connect=4)) as client:
-                async with client.stream("GET", url) as response:
-                    response.raise_for_status()
-                    data = bytearray()
-                    async for chunk in response.aiter_bytes():
-                        data.extend(chunk)
-                        if len(data) > 3_000_000:
-                            return None
-            if data.startswith(signature):
-                result = bytes(data)
+                result = await _image_bytes(client, url, signature, 3_000_000)
+            if result:
                 _images[url] = (monotonic() + ttl, result)
                 if len(_images) > 6:
                     oldest = min(_images, key=lambda key: _images[key][0])
@@ -100,5 +116,55 @@ async def mendanha_image(filename: str, now: datetime | None = None) -> bytes | 
     return await _provider_image(url, b"\x89PNG\r\n\x1a\n", 3600)
 
 
-async def satellite_image() -> bytes | None:
+def _rio_crop(source: bytes, stamp: datetime) -> bytes | None:
+    with Image.open(BytesIO(source), formats=["JPEG"]) as frame:
+        if frame.size != NOAA_FRAME_SIZE:
+            return None
+        coast = frame.crop(RIO_CROP).convert("RGB")
+    image = Image.new("RGB", (coast.width, coast.height + 52), "#101924")
+    image.paste(coast)
+    draw = ImageDraw.Draw(image)
+    x = RIO_PIXEL[0] - RIO_CROP[0]
+    y = RIO_PIXEL[1] - RIO_CROP[1]
+    draw.ellipse((x - 10, y - 10, x + 10, y + 10), outline="#101924", width=5)
+    draw.ellipse((x - 8, y - 8, x + 8, y + 8), outline="white", width=3)
+    draw.text((x + 17, y), "Rio", fill="white", font=ImageFont.load_default(size=29),
+              anchor="lm", stroke_width=2, stroke_fill="#101924")
+    footer_y = coast.height + 26
+    footer_font = ImageFont.load_default(size=32)
+    draw.text((20, footer_y), stamp.strftime("%d %b %Y  %H:%M UTC"), fill="white",
+              anchor="lm", font=footer_font)
+    draw.text((coast.width - 20, footer_y), "CIRA / NOAA", fill="white",
+              anchor="rm", font=footer_font)
+    output = BytesIO()
+    image.save(output, format="JPEG", quality=88)
+    return output.getvalue()
+
+
+async def _rio_satellite_image() -> bytes | None:
+    global _rio_image
+    async with _RIO_SATELLITE_LOCK:
+        expires, image = _rio_image
+        if monotonic() < expires:
+            return image
+        image = None
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(10, connect=4)) as client:
+                response = await client.get(NOAA_SECTOR_URL)
+                response.raise_for_status()
+                filename, stamp = max(NOAA_FRAME.findall(response.text), default=("", ""))
+                if filename:
+                    issued = datetime.strptime(stamp, "%Y%j%H%M").replace(tzinfo=UTC)
+                    source = await _image_bytes(client, NOAA_IMAGE_ROOT + filename, b"\xff\xd8\xff", 9_000_000)
+                    if source:
+                        image = await asyncio.to_thread(_rio_crop, source, issued)
+        except (httpx.HTTPError, ValueError, OSError):
+            pass
+        _rio_image = (monotonic() + (240 if image else 30), image)
+        return image
+
+
+async def satellite_image(view: str = "regional") -> bytes | None:
+    if view == "rio":
+        return await _rio_satellite_image()
     return await _provider_image(SATELLITE_URL, b"\xff\xd8\xff", 240)

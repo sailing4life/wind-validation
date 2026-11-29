@@ -60,7 +60,7 @@ test('Rio loads the satellite independently and mounts the radar layer when enab
   assert.equal(images.length, 0);
   context.renderOverviewImagery({name: 'SSL Rio'});
   assert.equal(panel.hidden, false);
-  assert.match(images[0].src, /^\/api\/overview\/satellite\?/);
+  assert.match(images[0].src, /^\/api\/overview\/satellite\?view=rio&/);
   images[0].dispatch('load');
   assert.equal(byId.overviewSatelliteFrame.querySelector('img'), images[0]);
 
@@ -73,6 +73,19 @@ test('Rio loads the satellite independently and mounts the radar layer when enab
   context.renderOverviewImagery({name: 'Scheveningen'});
   assert.equal(radarLayers.at(-1), null);
   assert.equal(toggle.checked, false);
+});
+
+test('switching to the broad satellite image ignores the earlier Rio request', () => {
+  const {context, byId, images} = setup(async () => response(file));
+  context.renderOverviewImagery({name: 'SSL Rio'});
+  const view = byId.overviewSatelliteView;
+  view.value = 'regional';
+  view.dispatch('change');
+  images[0].dispatch('load');
+  assert.equal(byId.overviewSatelliteFrame.querySelector('img'), undefined);
+  assert.match(images[1].src, /\?view=regional&/);
+  images[1].dispatch('load');
+  assert.equal(byId.overviewSatelliteFrame.querySelector('img'), images[1]);
 });
 
 test('a radar request finishing after the layer is switched off does not re-enable it', async () => {

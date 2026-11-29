@@ -1,7 +1,9 @@
 import asyncio
 from datetime import UTC, datetime
+from io import BytesIO
 
 import httpx
+from PIL import Image
 
 from app import overview_media
 
@@ -44,3 +46,31 @@ def test_radar_images_use_only_verified_recent_provider_filenames(monkeypatch):
     assert asyncio.run(overview_media.mendanha_image("iris-focus261129110503.MAX0500_transparente.png", NOW)) is None
     assert asyncio.run(overview_media.mendanha_image(FRAME, NOW)) == b"frame"
     assert fetched == [(f"https://dashboardradar.cor.rio/api/frame/mendanha/{FRAME}?filter=rain", b"\x89PNG\r\n\x1a\n")]
+
+
+def test_rio_satellite_crops_the_newest_dated_noaa_image(monkeypatch):
+    original_client = httpx.AsyncClient
+    source = BytesIO()
+    full = Image.new("RGB", (3600, 2160), "black")
+    full.paste("#5588bb", overview_media.RIO_CROP)
+    full.save(source, format="JPEG")
+    newest = "20263331410_GOES19-ABI-ssa-GEOCOLOR-3600x2160.jpg"
+    earlier = "20263331400_GOES19-ABI-ssa-GEOCOLOR-3600x2160.jpg"
+    fetched = []
+
+    def fake(request):
+        url = str(request.url)
+        fetched.append(url)
+        if url == overview_media.NOAA_SECTOR_URL:
+            return httpx.Response(200, text=f'{newest}" {earlier}"')
+        assert url == overview_media.NOAA_IMAGE_ROOT + newest
+        return httpx.Response(200, content=source.getvalue())
+
+    monkeypatch.setattr(overview_media, "_rio_image", (0.0, None))
+    monkeypatch.setattr(overview_media.httpx, "AsyncClient", lambda **_: original_client(transport=httpx.MockTransport(fake)))
+    result = asyncio.run(overview_media.satellite_image("rio"))
+    with Image.open(BytesIO(result)) as image:
+        assert image.size == (960, 576)
+        assert all(abs(a - b) <= 3 for a, b in zip(image.getpixel((20, 20)), (85, 136, 187)))
+    assert asyncio.run(overview_media.satellite_image("rio")) == result
+    assert len(fetched) == 2

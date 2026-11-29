@@ -1,0 +1,111 @@
+#fcNowStations:has(.overview-observation-cards) {
+  display: block;
+  margin-inline: 0;
+}
+
+.overview-observation-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 156px), 1fr));
+  gap: 7px;
+}
+
+.overview-observation-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: #fff;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.overview-observation-card:has(button.overview-observation-body:hover),
+.overview-observation-card:has(button.overview-observation-body:focus-visible) {
+  background: #f4f8fc;
+  border-color: #567da7;
+}
+
+.overview-observation-card .overview-observation-body {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  flex: 1;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+.overview-observation-title {
+  font-size: 12px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.overview-observation-body :is(time, small, .overview-observation-label) {
+  font-size: 10px;
+  color: var(--ink-muted);
+  line-height: 1.3;
+}
+
+.overview-observation-reading {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: baseline;
+  gap: 2px 4px;
+  margin-top: 3px;
+}
+
+.overview-observation-value {
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.overview-observation-reading.is-primary .overview-observation-value {
+  font-size: 17px;
+  font-weight: 650;
+}
+
+.overview-observation-reading :is(time, small) {
+  grid-column: 1 / -1;
+}
+
+.overview-observation-body :is(.is-stale, .overview-observation-missing) {
+  color: #81521f;
+}
+
+.overview-observation-links {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 9px;
+  padding: 0 10px 8px;
+}
+
+.overview-observation-links :is(a, button) {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.3;
+  text-align: left;
+  text-decoration: none;
+}
+
+.overview-observation-links :is(a, button):hover {
+  background: none;
+  text-decoration: underline;
+}
+
+.overview-observation-note {
+  margin: 9px 0 0;
+  color: var(--ink-muted);
+  font-size: 11px;
+}

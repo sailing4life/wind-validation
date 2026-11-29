@@ -66,18 +66,22 @@ function fixture() {
   vm.runInContext(readFileSync(path.join(__dirname, '../app/static/overview_map.js'), 'utf8'), context);
   return {
     controller: context.overviewMap, container, sidebar, host, map, mapLayers, stationLayer, obsLayer,
-    observationGroup, nowStations, renderTable: context.renderOverviewObservations,
+    observationGroup, nowStations, overview, renderTable: context.renderOverviewObservations,
     activateForecast(active) { forecastTabActive = active; },
   };
 }
 
-test('the same map moves between Overview and Analysis with their own datasets', () => {
+test('the same map stays above forecast charts and moves to Analysis with its own data', () => {
   const f = fixture();
   f.controller.sync();
   assert.equal(f.container.parentElement, f.host);
   assert.ok(f.sidebar.hidden);
   assert.ok(f.mapLayers.has(f.observationGroup));
   assert.ok(!f.mapLayers.has(f.stationLayer));
+  f.overview.hidden = true;
+  f.controller.sync();
+  assert.equal(f.container.parentElement, f.host);
+  assert.ok(f.mapLayers.has(f.observationGroup));
   f.activateForecast(false);
   f.controller.sync();
   assert.equal(f.container.parentElement, f.sidebar);
@@ -133,12 +137,13 @@ test('radar attaches to Overview and clears without changing the forecast pin', 
   assert.ok(!f.mapLayers.has(layer));
 });
 
-test('the Rio observations list mixes coastal and other wind and identifies unavailable data', () => {
+test('Rio observation cards keep individual reading times and availability', () => {
   const f = fixture();
   const time = new Date().toISOString();
+  const airportTime = new Date(Date.now() - 2 * 3600_000).toISOString();
   f.controller.renderCoastal({
     observation_points: [
-      {station_id: 'METAR_SBRJ', lat: -22.91, lon: -43.16, ws_ms: 4, wd_deg: 140, time_utc: time},
+      {station_id: 'METAR_SBRJ', lat: -22.91, lon: -43.16, ws_ms: 4, wd_deg: 140, time_utc: airportTime},
     ],
     buoys: [
       {id: 'CDRJ-1', name: 'Ilha do Pai', lat: -22.991, lon: -43.101,
@@ -149,10 +154,15 @@ test('the Rio observations list mixes coastal and other wind and identifies unav
   });
   assert.ok(f.renderTable(null));
   const descendants = node => [node, ...node.children.flatMap(descendants)];
-  const table = descendants(f.nowStations).find(node => node.tag === 'table');
-  const labels = descendants(table).map(node => node.textContent);
+  const grid = descendants(f.nowStations).find(node => node.className === 'overview-observation-cards');
+  const labels = descendants(grid).map(node => node.textContent);
+  assert.equal(grid.children.length, 3);
   assert.ok(labels.includes('Santos Dumont') && labels.includes('Ilha do Pai') && labels.includes('RJ-3'));
-  assert.ok(labels.includes('7.8 kt · from 140°') && labels.includes('Waves · Hs 1.12 m'));
-  assert.ok(labels.includes('No report') && labels.includes('Source link only'));
+  assert.ok(labels.includes('7.8 kt') && labels.includes('from 140°') && labels.includes('Hs 1.12 m'));
+  assert.ok(labels.includes('No swell report') && labels.includes('No wind sensor') && labels.includes('Source link only'));
+  assert.ok(descendants(grid).some(node => node.tag === 'time' && node.dateTime === time));
+  assert.ok(descendants(grid).some(node =>
+    node.tag === 'time' && node.dateTime === airportTime && node.className === 'is-stale'));
+  assert.ok(descendants(grid).some(node => node.tag === 'button' && node.title === 'Show Ilha do Pai on map'));
   assert.ok(descendants(f.nowStations).some(node => /excluded from race-area calibration/.test(node.textContent)));
 });

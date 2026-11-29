@@ -11,6 +11,7 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Literal
 
 logger = logging.getLogger("wind_validation")
 
@@ -768,10 +769,10 @@ async def overview_radar_image(filename: str) -> Response:
 
 
 @app.get("/api/overview/satellite")
-async def overview_satellite() -> Response:
+async def overview_satellite(view: Literal["rio", "regional"] = "regional") -> Response:
     from .overview_media import satellite_image
 
-    image = await satellite_image()
+    image = await satellite_image(view)
     if image is None:
         raise HTTPException(status_code=503, detail="GOES-19 image unavailable")
     return Response(image, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=120"})

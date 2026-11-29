@@ -16,6 +16,19 @@
   font-size: 15px;
 }
 
+.overview-imagery-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+
+.overview-imagery-controls select {
+  width: auto;
+  max-width: 100%;
+  font-size: 12px;
+}
+
 .overview-radar-switch {
   display: inline-flex;
   flex-direction: row;

@@ -5,7 +5,7 @@ globalThis.overviewMap = (() => {
   const stationMarkers = new Map();
   const weatherNames = {METAR_SBRJ: 'Santos Dumont', METAR_SBGL: 'Galeão'};
   const modelNames = {ecmwf_global: 'ECMWF IFS', gfs_global: 'GFS', icon_global: 'ICON Global'};
-  let onOverview = false;
+  let onForecast = false;
   let currentLocation = null;
   let forecastMarker = null;
   let chosenHour = null;
@@ -27,12 +27,11 @@ globalThis.overviewMap = (() => {
 
   function sync() {
     const forecastTab = document.getElementById('tab-forecast');
-    const overview = document.getElementById('fcOverview');
     const home = document.getElementById('sidebarMapHome');
     const host = document.getElementById('fcOverviewMapHost');
     if (!home || !host) return;
-    onOverview = forecastTab?.classList.contains('active') && !overview?.hidden;
-    if (onOverview) {
+    onForecast = forecastTab?.classList.contains('active');
+    if (onForecast) {
       if (container.parentElement !== host) host.append(container);
       home.hidden = true;
       map.removeLayer(stationLayer);
@@ -65,7 +64,7 @@ globalThis.overviewMap = (() => {
     layer.once('load', () => finish(true));
     layer.once('error', () => finish(false));
     radar = {key, layer, done, finish};
-    if (onOverview) map.addLayer(layer);
+    if (onForecast) map.addLayer(layer);
     return done;
   }
 
@@ -206,23 +205,80 @@ globalThis.overviewMap = (() => {
       addObservationMarker(row.id, row.coords,
         icon(row.kind, value, wind ? row.direction : null, status), row.name, body);
     }
-    if (onOverview && openId) stationMarkers.get(openId)?.openPopup();
+    if (onForecast && openId) stationMarkers.get(openId)?.openPopup();
   }
 
-  function observationCell(readings, hasSensor, label) {
-    const cell = document.createElement('td');
-    for (const reading of readings) {
-      appendLine(cell, `${reading.name === 'Wind' ? '' : `${reading.name} · `}${reading.values.join(' · ')}`);
-    }
-    if (!readings.length) {
-      cell.textContent = hasSensor ? 'No report' : '—';
-      cell.className = 'overview-observation-missing';
-      if (!hasSensor) cell.setAttribute('aria-label', `${label} sensor not available`);
-    }
-    return cell;
+  function cardText(tag, className, value) {
+    const node = document.createElement(tag);
+    node.className = className;
+    node.textContent = value;
+    return node;
   }
 
-  function renderTable(evidence) {
+  function observationCard(row, hasHistory) {
+    const card = document.createElement('div');
+    card.className = 'overview-observation-card';
+    const body = document.createElement(row.coords ? 'button' : 'div');
+    body.className = 'overview-observation-body';
+    if (row.coords) {
+      body.type = 'button';
+      body.title = `Show ${row.name} on map`;
+      body.addEventListener('click', () => focusStation(row.id));
+    }
+    body.append(cardText('span', 'overview-observation-title', row.name));
+    if (row.detail) body.append(cardText('small', 'overview-observation-detail', row.detail));
+
+    for (const [index, reading] of row.readings.entries()) {
+      const measure = document.createElement('span');
+      measure.className = `overview-observation-reading${index === 0 ? ' is-primary' : ''}`;
+      const [main, ...details] = reading.values.join(' · ').split(' · ');
+      const time = cardText('time', reading.stale ? 'is-stale' : '', readingAge(reading));
+      time.dateTime = reading.time;
+      measure.append(cardText('span', 'overview-observation-label', reading.name),
+        cardText('strong', 'overview-observation-value', main));
+      if (details.length) measure.append(cardText('small', '', details.join(' · ')));
+      measure.append(time);
+      body.append(measure);
+    }
+
+    if (row.sourceOnly && !row.readings.length) {
+      body.append(cardText('small', 'overview-observation-missing', 'Source link only'));
+    } else {
+      for (const [kind, name] of [['wind', 'Wind'], ['waves', 'Waves'], ['swell', 'Swell']]) {
+        if (row.sensorTypes.includes(kind) && !row.readings.some(reading => reading.name === name)) {
+          body.append(cardText('small', 'overview-observation-missing', `No ${kind} report`));
+        }
+      }
+      if (row.kind === 'coastal' && row.sensorTypes.length) {
+        if (!row.sensorTypes.includes('wind') && !row.readings.some(reading => reading.name === 'Wind')) {
+          body.append(cardText('small', 'overview-observation-detail', 'No wind sensor'));
+        }
+        if (!row.sensorTypes.some(kind => kind === 'waves' || kind === 'swell')
+          && !row.readings.some(reading => reading.name !== 'Wind')) {
+          body.append(cardText('small', 'overview-observation-detail', 'No wave sensor'));
+        }
+      }
+      if (!row.sensorTypes.length && !row.readings.length) {
+        body.append(cardText('small', 'overview-observation-missing', 'No recent report'));
+      }
+    }
+    card.append(body);
+    const links = document.createElement('span');
+    links.className = 'overview-observation-links';
+    addProvider(links, row.sourceUrl, 'Source ↗');
+    addProvider(links, row.archiveUrl, row.archiveLabel || 'Archive ↗');
+    if (hasHistory) {
+      const history = cardText('button', 'overview-station-history', 'History ↗');
+      history.type = 'button';
+      history.setAttribute('aria-label', `Open observation history for ${row.name}`);
+      history.addEventListener('click', () => openForecastStation(row.id));
+      links.append(history);
+    }
+    if (links.children.length) card.append(links);
+    return card;
+  }
+
+  function renderCards(evidence) {
     if (!rioPointSelected()) return false;
     const host = document.getElementById('fcNowStations');
     if (!host) return false;
@@ -236,67 +292,13 @@ globalThis.overviewMap = (() => {
       host.append(empty);
       return true;
     }
-    const wrap = document.createElement('div');
-    wrap.className = 'overview-observation-scroll';
-    const table = document.createElement('table');
-    table.className = 'overview-observation-table';
-    table.setAttribute('aria-label', 'Wind, wave and swell observations');
-    const headers = document.createElement('thead');
-    const headingRow = document.createElement('tr');
-    for (const label of ['Station', 'Wind', 'Waves / swell', 'Last report']) {
-      const heading = document.createElement('th');
-      heading.textContent = label;
-      heading.scope = 'col';
-      headingRow.append(heading);
-    }
-    headers.append(headingRow);
-    const body = document.createElement('tbody');
+    const cards = document.createElement('div');
+    cards.className = 'overview-observation-cards';
     for (const row of rows) {
-      const line = document.createElement('tr');
-      const station = document.createElement('th');
-      station.scope = 'row';
-      const title = document.createElement(row.coords ? 'button' : 'span');
-      title.textContent = row.name;
-      if (row.coords) {
-        title.type = 'button';
-        title.className = 'overview-station-focus';
-        title.setAttribute('aria-label', `Show ${row.name} on map`);
-        title.addEventListener('click', () => focusStation(row.id));
-      }
-      station.append(title);
-      appendLine(station, row.detail, 'small');
-      addProvider(station, row.sourceUrl);
-      addProvider(station, row.archiveUrl, row.archiveLabel || 'Archive ↗');
-      if ((evidence?.station_series || []).some(series => series.station_id === row.id && series.points?.length)) {
-        const history = document.createElement('button');
-        history.type = 'button';
-        history.className = 'overview-station-history';
-        history.textContent = 'History ↗';
-        history.setAttribute('aria-label', `Open observation history for ${row.name}`);
-        history.addEventListener('click', () => openForecastStation(row.id));
-        station.append(history);
-      }
-      const wind = row.readings.filter(reading => reading.name === 'Wind');
-      const waves = row.readings.filter(reading => reading.name !== 'Wind');
-      const reports = document.createElement('td');
-      if (row.readings.length) {
-        for (const reading of row.readings) {
-          const age = document.createElement('p');
-          age.textContent = `${row.readings.length > 1 ? `${reading.name} · ` : ''}${readingAge(reading)}`;
-          if (reading.stale) age.className = 'is-stale';
-          reports.append(age);
-        }
-      } else {
-        reports.textContent = row.sourceOnly ? 'Source link only' : 'No recent report';
-        reports.className = 'overview-observation-missing';
-      }
-      line.append(station, observationCell(wind, row.sensorTypes.includes('wind'), 'Wind'),
-        observationCell(waves, row.sensorTypes.some(type => type === 'waves' || type === 'swell'), 'Waves'), reports);
-      body.append(line);
+      const history = (evidence?.station_series || []).some(series => series.station_id === row.id && series.points?.length);
+      cards.append(observationCard(row, history));
     }
-    table.append(headers, body);
-    wrap.append(table);
-    host.append(wrap);
+    host.append(cards);
     if (rows.some(row => row.referenceOnly)) {
       const note = document.createElement('p');
       note.className = 'overview-observation-note';
@@ -386,7 +388,7 @@ globalThis.overviewMap = (() => {
 
   function focusStation(id) {
     const marker = stationMarkers.get(id);
-    if (!onOverview || !marker) return false;
+    if (!onForecast || !marker) return false;
     map.panTo(marker.getLatLng());
     marker.openPopup();
     container.scrollIntoView({block: 'nearest'});
@@ -399,7 +401,7 @@ globalThis.overviewMap = (() => {
   }
 
   appTime.onChange(() => { renderPoint(); renderObservations(); });
-  return {sync, setLocation, renderForecast, renderCoastal, renderValidation, focusStation, setForecastHour, setRadar, renderTable};
+  return {sync, setLocation, renderForecast, renderCoastal, renderValidation, focusStation, setForecastHour, setRadar, renderCards};
 })();
 
-globalThis.renderOverviewObservations = globalThis.overviewMap.renderTable;
+globalThis.renderOverviewObservations = globalThis.overviewMap.renderCards;
