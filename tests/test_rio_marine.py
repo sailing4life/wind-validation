@@ -54,6 +54,60 @@ def test_rio_chart_accepts_png_and_rejects_html_as_image():
     asyncio.run(test())
 
 
+def test_meteoromarinha_analysis_uses_verified_utc_and_excludes_forecast():
+    sample = """
+    <main>Earlier warnings</main>
+    <pre>WEATHER AND SEA BULLETIN ISSUED 07/DEC/2026 - 1200
+    PART ONE - WARNINGS
+    NO WARNINGS.
+    PART TWO - WEATHER ANALYSIS AT 071200
+    LOW 1006 AT 30S040W. COLD FRONT AT 29S037W
+    AND 26S041W.
+    PART THREE - WEATHER FCST VALID FM 080000 TO 090000
+    MODERATE SHOWERS.
+    </pre>
+    """
+    now = datetime(2026, 12, 7, 14, tzinfo=UTC)
+    parsed = rio_synoptic._parse_synopsis(sample, now)
+    assert parsed["valid_utc"] == "2026-12-07T12:00:00+00:00"
+    assert parsed["text"] == "LOW 1006 AT 30S040W. COLD FRONT AT 29S037W AND 26S041W."
+    assert parsed["source_url"] == rio_synoptic.BULLETIN_URL
+    assert rio_synoptic._parse_synopsis(sample.replace("071200", "061200"), now) is None
+    assert rio_synoptic._parse_synopsis(sample, datetime(2026, 12, 7, 10, tzinfo=UTC)) is None
+    assert rio_synoptic._parse_synopsis(sample, datetime(2026, 12, 8, 14, tzinfo=UTC)) is None
+
+
+def test_meteoromarinha_validity_is_independent_of_chart(monkeypatch):
+    client_class = httpx.AsyncClient
+
+    def mock(request):
+        if request.url.host == "wwmiws.wmo.int":
+            return httpx.Response(200, text=(
+                "<pre>WEATHER AND SEA BULLETIN ISSUED 07/DEC/2026 - 1200\n"
+                "PART TWO - WEATHER ANALYSIS AT 071200\n"
+                "COLD FRONT AT 29S037W AND 26S041W.\n"
+                "PART THREE - FORECAST</pre>"
+            ))
+        if request.url.path.endswith("C26120700.png"):
+            return httpx.Response(206, content=rio_synoptic.PNG_SIGNATURE)
+        return httpx.Response(404)
+
+    monkeypatch.setattr(rio_synoptic, "_chart", None)
+    monkeypatch.setattr(rio_synoptic, "_synopsis", None)
+    monkeypatch.setattr(rio_synoptic, "_cache_until", 0)
+    monkeypatch.setattr(rio_synoptic.httpx, "AsyncClient", lambda **kwargs: client_class(transport=httpx.MockTransport(mock)))
+
+    async def test():
+        result = await rio_synoptic.rio_pressure_charts(datetime(2026, 12, 7, 14, tzinfo=UTC))
+        assert result["charts"][0]["valid_utc"] == "2026-12-07T00:00:00+00:00"
+        assert result["synopsis"]["valid_utc"] == "2026-12-07T12:00:00+00:00"
+        result = await rio_synoptic.rio_pressure_charts(datetime(2026, 12, 8, 14, tzinfo=UTC))
+        assert result["charts"]
+        assert result["synopsis"] is None
+
+    asyncio.run(test())
+
+
 def test_image_route_only_requests_current_chm_cycle(monkeypatch):
     now = datetime(2026, 11, 29, 13, tzinfo=UTC)
     requests = []

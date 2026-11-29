@@ -746,11 +746,54 @@ function bfMakeImageExpandable(img, caption) {
   });
 }
 
+let bfSynopticView = 'systems';
+
+function bfRenderSynopticView(payload) {
+  const synopsis = payload?.synopsis;
+  const map = window.briefingSynopticMap;
+  const rio = bfRegionIsRio();
+  const hasBulletin = rio && !!synopsis?.text;
+  const hasSystems = hasBulletin && map?.hasSystems(synopsis.text);
+  const showSystems = hasSystems && bfSynopticView === 'systems';
+  document.getElementById('bfSynopticControls').hidden = !rio;
+  document.getElementById('bfSynopticSwitch').hidden = !hasSystems;
+  document.getElementById('bfSynopticSystemsButton').setAttribute('aria-pressed', String(!!showSystems));
+  document.getElementById('bfSynopticChartButton').setAttribute('aria-pressed', String(!showSystems));
+  document.getElementById('bfSynopticSystems').hidden = !showSystems;
+  document.getElementById('bfPressureGrid').hidden = !!showSystems;
+  document.getElementById('bfSynopticBulletin').hidden = !hasBulletin;
+  if (hasBulletin) {
+    document.getElementById('bfSynopticBulletinTime').textContent =
+      `Official analysis text · ${bfFmt(synopsis.valid_utc)} (${appTime.label()})`;
+    document.getElementById('bfSynopticReport').textContent = synopsis.text;
+    const source = document.getElementById('bfSynopticSource');
+    const url = bfSourceUrl(synopsis.source_url);
+    source.hidden = !url;
+    if (url) source.href = url;
+  }
+  if (showSystems) {
+    const host = document.getElementById('bfSynopticMap');
+    if (host.offsetWidth) map.render(host, synopsis.text);
+  }
+  return !!showSystems;
+}
+
+[
+  ['bfSynopticSystemsButton', 'systems'],
+  ['bfSynopticChartButton', 'chart'],
+].forEach(([id, view]) => {
+  document.getElementById(id)?.addEventListener('click', () => {
+    bfSynopticView = view;
+    bfRenderPressureCharts();
+  });
+});
+
 function bfRenderPressureCharts() {
   const grid = document.getElementById('bfPressureGrid');
   const meta = document.getElementById('bfPressureMeta');
   if (!grid) return;
   const payload = bfPressurePayload();
+  const showSystems = bfRenderSynopticView(payload);
   const links = document.getElementById('bfPressureLinks');
   const sources = bfPressureSources(payload);
   const sourceDetails = document.getElementById('bfPressureSourceDetails');
@@ -767,22 +810,35 @@ function bfRenderPressureCharts() {
   const show = bfVisiblePressureCharts();
   grid.replaceChildren();
   const source = payload?.source || (bfRegionIsRio() ? 'Brazilian Navy · South Atlantic' : 'Met Office surface pressure');
-  if (meta) {
+  if (meta && showSystems) {
+    const { valid_utc, source: bulletin } = payload.synopsis;
+    meta.textContent = `· ${bulletin} · ${bfFmt(valid_utc)} (${appTime.label()})`;
+  } else if (meta) {
     const age = show[0]?.valid_utc ? Date.now() - Date.parse(show[0].valid_utc) : 0;
     meta.textContent = `· ${source}${show.length ? age > 0 ? ` · ${fcAge(show[0].valid_utc)}` : '' : ' · chart unavailable'}${payload?.stale ? ' · cached' : ''}`;
   }
+  if (showSystems) return;
   show.forEach(c => {
     const url = bfSourceUrl(c.image_url || c.url);
     if (!url) return;
     const fig = document.createElement('figure');
     const cap = document.createElement('figcaption');
     cap.textContent = bfPressureCaption(c);
+    const caption = cap.textContent;
     const img = document.createElement('img');
     img.src = url;
     img.alt = cap.textContent;
     img.loading = 'lazy';
-    img.addEventListener('error', () => { img.remove(); cap.textContent += ' · image unavailable'; }, {once: true});
-    bfMakeImageExpandable(img, cap.textContent);
+    img.addEventListener('error', () => { img.remove(); cap.prepend('Image unavailable · '); }, {once: true});
+    bfMakeImageExpandable(img, caption);
+    if (payload?.region === 'rio') {
+      const original = document.createElement('a');
+      original.href = url;
+      original.target = '_blank';
+      original.rel = 'noopener noreferrer';
+      original.textContent = 'Open full-size chart ↗';
+      cap.append(original);
+    }
     fig.append(img, cap);
     grid.appendChild(fig);
   });

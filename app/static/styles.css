@@ -1862,6 +1862,33 @@ a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 }
 .bf-chart-sources { margin: 8px 0; color: var(--ink-muted); font-size: 11px; }
 .bf-chart-sources summary { cursor: pointer; }
+.bf-synoptic-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 0 0 10px;
+}
+.bf-synoptic-switch { display: flex; flex-wrap: wrap; gap: 5px; }
+.bf-synoptic-switch button[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: #e0f2fe;
+}
+.bf-synoptic-map {
+  height: clamp(285px, 36vh, 380px);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+}
+.bf-synoptic-map-note, #bfSynopticReport {
+  margin: 5px 0 8px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--ink-muted);
+}
+#bfSynopticReport { white-space: pre-line; }
+.bf-pressure-grid figcaption a { margin-inline-start: 8px; white-space: nowrap; }
 .bf-synoptic-layout:has(#bfSatelliteSection:not([hidden])) .bf-pressure-grid { grid-template-columns: minmax(0, 1fr); }
 .bf-synoptic-layout .bf-pressure-grid img { max-height: 420px; object-fit: contain; }
 #bfSatelliteFrame img { display: block; width: 100%; height: auto; border-radius: 6px; }
