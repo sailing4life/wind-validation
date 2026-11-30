@@ -256,7 +256,7 @@ def _cfgrib_wind(path: str):
         {},
     ]:
         try:
-            datasets = cfgrib.open_datasets(path, filter_by_keys=filter_keys, indexpath=None)
+            datasets = cfgrib.open_datasets(path, backend_kwargs={"filter_by_keys": filter_keys, "indexpath": ""})
         except Exception:
             continue
         for ds in datasets:
@@ -368,6 +368,33 @@ _HARMONIE_S3_BASE = (
 )
 
 
+def _cfgrib_harmonie_wind(path: str):
+    try:
+        return _cfgrib_wind(path)
+    except ValueError:
+        pass
+
+    import cfgrib  # noqa: PLC0415
+
+    # The HARMONIE XyGrib conversion uses GRIB1 table 253. Both components are
+    # named "unknown" by ecCodes, but GRIB indicators 33 and 34 identify them.
+    winds = []
+    for code in (33, 34):
+        dataset = cfgrib.open_dataset(path, backend_kwargs={
+            "filter_by_keys": {"edition": 1, "typeOfLevel": "heightAboveGround", "level": 10,
+                               "indicatorOfParameter": code},
+            "indexpath": "",
+            "errors": "raise",
+        })
+        if len(dataset.data_vars) != 1:
+            raise ValueError("HARMONIE GRIB does not contain both 10 m wind components.")
+        winds.append(next(iter(dataset.data_vars.values())))
+    u_wind, v_wind = winds
+    if u_wind.dims != v_wind.dims or not u_wind.coords.to_dataset().equals(v_wind.coords.to_dataset()):
+        raise ValueError("HARMONIE wind components use different grids or forecast times.")
+    return u_wind, v_wind
+
+
 def _fetch_harmonie_s3(
     lat_min: float, lat_max: float,
     lon_min: float, lon_max: float,
@@ -403,7 +430,7 @@ def _fetch_harmonie_s3(
             f.write(resp.content)
             tmp_path = f.name
         del resp; gc.collect()   # free download bytes before parsing (can be 200 MB+)
-        u_da, v_da = _cfgrib_wind(tmp_path)
+        u_da, v_da = _cfgrib_harmonie_wind(tmp_path)
         return _clip_and_pack(u_da, v_da, lat_min, lat_max, lon_min, lon_max, max_hours)
     finally:
         if tmp_path:
