@@ -539,6 +539,7 @@ function drawLineChart(canvas, cssH, obsVals, modelLines, times, { minY, maxY, y
   });
   // obs line (slightly thicker, on top)
   if (obsVals.some(v => v != null)) drawLine(obsVals, "#16a34a", 2.2);
+  drawRunDiamonds(ctx, modelLines, xAt, v => yAt(Math.max(minY, Math.min(maxY, v))));
 
   // crosshair
   if (hoverIndex != null && hoverIndex >= 0 && hoverIndex < n) {
@@ -612,6 +613,7 @@ function drawScatterChart(canvas, cssH, obsVals, modelLines, times, { minY, maxY
   // model dots first, obs dots on top
   modelLines.forEach(({ vals, color }) => drawDots(vals, color + "cc", 2.5));
   if (obsVals.some(v => v != null)) drawDots(obsVals, "#16a34a", 3.5);
+  drawRunDiamonds(ctx, modelLines, xAt, v => yAt(Math.max(minY, Math.min(maxY, v))));
 
   // crosshair
   if (hoverIndex != null && hoverIndex >= 0 && hoverIndex < n) {
@@ -621,6 +623,25 @@ function drawScatterChart(canvas, cssH, obsVals, modelLines, times, { minY, maxY
     ctx.setLineDash([3, 3]);
     ctx.beginPath(); ctx.moveTo(x, pad.top); ctx.lineTo(x, pad.top + H); ctx.stroke();
     ctx.setLineDash([]);
+  }
+}
+
+function drawRunDiamonds(ctx, lines, xAt, yAt) {
+  ctx.lineWidth = 1.8;
+  ctx.fillStyle = "#fff";
+  for (const {vals, color, runMarkers = []} of lines) {
+    ctx.strokeStyle = color;
+    for (const i of runMarkers) {
+      const x = xAt(i), y = yAt(vals[i]);
+      ctx.beginPath();
+      ctx.moveTo(x, y - 4.5);
+      ctx.lineTo(x + 4.5, y);
+      ctx.lineTo(x, y + 4.5);
+      ctx.lineTo(x - 4.5, y);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
   }
 }
 
@@ -651,6 +672,15 @@ function updateChartStatus() {
   chartStatus.className = "chart-status";
 }
 
+function analysisRunTime(point) {
+  return analysisMode === "pin" ? point.model_run_time_utc : point.model_run_time_utc_obs;
+}
+
+function analysisChartLine(series, vals, markers = false) {
+  return {vals, color: getModelColor(series.model_id), markers,
+    runMarkers: [...modelRunTransitions(series.points, vals, analysisRunTime).keys()]};
+}
+
 function drawCharts() {
   if (!latestSeries.length) return;
   updateChartStatus();
@@ -667,21 +697,16 @@ function drawCharts() {
     const speedErrLines = [], dirErrLines = [];
     for (const s of latestSeries) {
       if (!selectedModels.has(s.model_id)) continue;
-      const color = getModelColor(s.model_id);
-      speedErrLines.push({
-        vals: s.points.map(p => {
-          const obs = p.obs_ws_ms, mod = p[wsField];
-          return (obs != null && mod != null) ? (mod - obs) * MS_TO_KT : null;
-        }), color, markers: s.comparison_only,
+      const speedErrors = s.points.map(p => p.obs_ws_ms != null && p[wsField] != null
+        ? (p[wsField] - p.obs_ws_ms) * MS_TO_KT : null);
+      const directionErrors = s.points.map(p => {
+        const obs = p.obs_wd_deg, mod = p[wdField];
+        if (obs == null || mod == null) return null;
+        const diff = Math.abs(obs - mod) % 360;
+        return diff > 180 ? 360 - diff : diff;
       });
-      dirErrLines.push({
-        vals: s.points.map(p => {
-          const obs = p.obs_wd_deg, mod = p[wdField];
-          if (obs == null || mod == null) return null;
-          const diff = Math.abs(obs - mod) % 360;
-          return diff > 180 ? 360 - diff : diff;
-        }), color, markers: s.comparison_only,
-      });
+      speedErrLines.push(analysisChartLine(s, speedErrors, s.comparison_only));
+      dirErrLines.push(analysisChartLine(s, directionErrors, s.comparison_only));
     }
 
     // symmetric speed error axis
@@ -713,9 +738,8 @@ function drawCharts() {
     const speedLines = [], dirLines = [];
     for (const s of latestSeries) {
       if (!selectedModels.has(s.model_id)) continue;
-      const color = getModelColor(s.model_id);
-      speedLines.push({ vals: s.points.map(p => p[wsField] != null ? p[wsField] * MS_TO_KT : null), color, markers: s.comparison_only });
-      dirLines.push({   vals: s.points.map(p => p[wdField]), color });
+      speedLines.push(analysisChartLine(s, s.points.map(p => p[wsField] != null ? p[wsField] * MS_TO_KT : null), s.comparison_only));
+      dirLines.push(analysisChartLine(s, s.points.map(p => p[wdField])));
     }
 
     const allWs  = [...obsWs, ...speedLines.flatMap(l => l.vals)].filter(v => v != null);
@@ -750,6 +774,10 @@ function fmtRun(iso) {
   const d = new Date(iso);
   const mon = d.toLocaleString("en", { month: "short", timeZone: "UTC" });
   return `${mon} ${d.getUTCDate()} ${String(d.getUTCHours()).padStart(2,"0")}z`;
+}
+function analysisRunTooltip(point) {
+  const run = analysisRunTime(point);
+  return run ? ` <small>· run ${fmtRun(run)}</small>` : "";
 }
 function fmt2(v) { return v != null ? Number(v).toFixed(2) : "—"; }
 
@@ -995,7 +1023,7 @@ function onChartMouseMove(e) {
       }
       html += `<br><span style="color:${getModelColor(s.model_id)}">${s.model_id}: ${errWs > 0 ? "+" : ""}${errWs.toFixed(1)} kt`;
       if (errWd != null) html += ` &nbsp;${errWd.toFixed(0)}°`;
-      html += `</span>`;
+      html += `${analysisRunTooltip(p)}</span>`;
     }
   } else {
     if (pt.obs_ws_ms != null) {
@@ -1010,7 +1038,7 @@ function onChartMouseMove(e) {
       if (ws == null) continue;
       html += `<br><span style="color:${getModelColor(s.model_id)}">${s.model_id}: ${(ws * MS_TO_KT).toFixed(1)} kt`;
       if (wd != null) html += ` &nbsp;${wd.toFixed(0)}°`;
-      html += `</span>`;
+      html += `${analysisRunTooltip(p)}</span>`;
     }
   }
 

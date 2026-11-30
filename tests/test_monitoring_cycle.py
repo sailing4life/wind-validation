@@ -7,7 +7,7 @@ from app.config import Settings
 from app.domain import ForecastValue, ModelDefinition, Observation, Station
 from app.monitoring import LocationMonitoringService
 from app.repositories import InMemoryRepository
-from app.schemas import ForecastResponse
+from app.schemas import DEFAULT_ANALYSIS_HISTORY_HOURS, ForecastResponse
 from app.services import ValidationService
 
 UTC = timezone.utc
@@ -85,7 +85,10 @@ def test_real_validation_uses_earlier_collected_forecasts_in_next_monitoring_cyc
     settings = Settings(live_forecasts_enabled=True, min_samples=6)
     store = Archive()
     validation = ValidationService(repo, broker, source, settings, store=store)
-    monitoring = LocationMonitoringService(repo, SimpleNamespace(openmeteo=source, settings=settings), broker, validation, store)
+    monitoring = LocationMonitoringService(
+        repo, SimpleNamespace(openmeteo=source, settings=settings), broker, validation, store,
+        analysis_hours=DEFAULT_ANALYSIS_HISTORY_HOURS,
+    )
 
     initial = monitoring.refresh_location(1)
     assert initial["status"] == "ready"
@@ -95,7 +98,7 @@ def test_real_validation_uses_earlier_collected_forecasts_in_next_monitoring_cyc
     assert ForecastResponse.model_validate(initial["forecast"]).hours_ahead == 24
     assert datetime.fromisoformat(initial["validation"]["window_end_utc"]) - datetime.fromisoformat(
         initial["validation"]["window_start_utc"],
-    ) == timedelta(hours=12)
+    ) == timedelta(hours=48)
 
     Clock.current += timedelta(hours=3)
     next_snapshot = monitoring.refresh_location(1)

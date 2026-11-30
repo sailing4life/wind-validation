@@ -176,6 +176,11 @@ def nearest_forecast(cands: list[ForecastValue], slat: float, slon: float, not_a
     return min(cands, key=lambda r: (haversine_km(slat, slon, r.lat, r.lon), -r.run_time_utc.timestamp()))
 
 
+def _source_run_time(forecast: ForecastValue | None) -> datetime | None:
+    # Collection time is not a model initialization time.
+    return forecast.run_time_utc if forecast is not None and forecast.run_time_source == "source" else None
+
+
 def local_solar_hour(time_utc: datetime, lon: float) -> float:
     """Solar time is portable and captures the daily sea-breeze cycle."""
     return ((time_utc.hour + time_utc.minute / 60.0) + lon / 15.0) % 24.0
@@ -747,12 +752,14 @@ class ValidationService:
 
                 # Model averaged at observation station locations
                 st_ws, st_wd = [], []
+                station_runs = set()
                 for station in stations:
                     fc_st = nearest_fc(model.model_id, station.lat, station.lon, hour)
                     if fc_st is not None:
                         ws_s, wd_s = uv_to_speed_dir(fc_st.u10, fc_st.v10)
                         st_ws.append(ws_s)
                         st_wd.append(wd_s)
+                        station_runs.add(_source_run_time(fc_st))
                 model_ws_obs = sum(st_ws) / len(st_ws) if st_ws else None
                 model_wd_obs = self._circular_mean(st_wd)
 
@@ -762,8 +769,10 @@ class ValidationService:
                     "obs_wd_deg":      obs_mean_wd,
                     "model_ws_ms":     model_ws_pin,
                     "model_wd_deg":    model_wd_pin,
+                    "model_run_time_utc": _source_run_time(fc_pin),
                     "model_ws_ms_obs": model_ws_obs,
                     "model_wd_deg_obs": model_wd_obs,
+                    "model_run_time_utc_obs": next(iter(station_runs)) if len(station_runs) == 1 else None,
                 })
             series = {"model_id": model.model_id, "points": points}
             if model.model_id in RIO_COMPARISON_IMPORTS and model.model_id in latest_run:
@@ -905,7 +914,7 @@ class ValidationService:
                 "provider": model.provider,
                 "comparison_only": True,
                 "retrospective": any(row.fetched_at_utc is None or row.fetched_at_utc > row.valid_time_utc for row in run),
-                "run_time_utc": run_time,
+                "run_time_utc": run_time if all(_source_run_time(row) is not None for row in run) else None,
                 "fetched_at_utc": min(fetch_times) if len(fetch_times) == len(run) else None,
                 "hours": [self._raw_forecast_hour(row) for row in run],
             })
@@ -946,6 +955,7 @@ class ValidationService:
         ws, wd = uv_to_speed_dir(fv.u10, fv.v10)
         return {
             "time_utc": fv.valid_time_utc,
+            "run_time_utc": _source_run_time(fv),
             "ws_ms": ws,
             "gust_ms": fv.gust_ms,
             "wd_deg": wd,
@@ -1069,7 +1079,7 @@ class ValidationService:
                         row["calibration_uncertainty_source"] = cal.get("uncertainty_source", "recent_regime")
                 hours_list.append(row)
             if hours_list:
-                run_times = {fv.run_time_utc if fv.run_time_source == "source" else None for fv in fvs}
+                run_times = {row["run_time_utc"] for row in hours_list}
                 fetched_times = [fv.fetched_at_utc for fv in fvs if fv.fetched_at_utc is not None]
                 models_series.append({
                     "model_id": model.model_id,

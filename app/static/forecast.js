@@ -57,6 +57,38 @@ function comparisonSeriesLabel(series) {
   return `${series.provider || series.model_id} · ${series.retrospective ? 'Retrospective' : 'Comparison'}`;
 }
 
+function modelRunTransitions(points, values, getRun) {
+  const transitions = new Map();
+  let lastRun = null;
+  for (const [index, point] of points.entries()) {
+    const run = appTime.parse(getRun(point)).getTime();
+    if (!Number.isFinite(run) || run === lastRun || !Number.isFinite(values[index])) continue;
+    lastRun = run;
+    transitions.set(index, run);
+  }
+  return transitions;
+}
+
+function forecastRunMarkers(series, trace, unit) {
+  const x = [], y = [], customdata = [];
+  // Older saved forecasts only have series-level provenance for a single run.
+  const runs = modelRunTransitions(series.hours, trace.y, hour =>
+    hour.run_time_utc === undefined ? series.run_time_utc : hour.run_time_utc);
+  for (const [index, run] of runs) {
+    x.push(trace.x[index]);
+    y.push(trace.y[index]);
+    customdata.push(`${new Date(run).toISOString().slice(0, 16).replace('T', ' ')} UTC`);
+  }
+  if (!x.length) return [];
+  return [{
+    x, y, customdata,
+    name: trace.name, type: 'scatter', mode: 'markers', yaxis: trace.yaxis,
+    legendgroup: trace.legendgroup, showlegend: false,
+    marker: {color: trace.line.color, size: 10, symbol: 'diamond', line: {color: '#fff', width: 1.5}},
+    hovertemplate: `%{y}${unit}<br>Model run %{customdata}<extra>%{fullData.name}</extra>`,
+  }];
+}
+
 // ── Best-series selection: blended consensus when available, else winner ─────
 function bestSeries() {
   if (!forecastData) return null;
@@ -380,7 +412,7 @@ function renderBestForecastChart() {
   }
 
   // TWS (or corrected)  -  blue solid line+markers+labels
-  traces.push({
+  const speedTrace = {
     x: times, y: mainWs,
     name: mainLabel,
     type: 'scatter', mode: 'lines+markers+text',
@@ -389,9 +421,9 @@ function renderBestForecastChart() {
     text: every3hText(times, mainWs),
     textposition: 'top center',
     textfont: { size: 10, color: '#1e3a8a', weight: 600 },
-    yaxis: 'y1',
-  });
-
+    yaxis: 'y1', legendgroup: 'best-wind-speed',
+  };
+  traces.push(speedTrace);
 
   // Gust  -  light blue dashed+X+labels
   if (gust_kt.some(v => v != null)) {
@@ -409,7 +441,7 @@ function renderBestForecastChart() {
   }
 
   // TWD  -  red line+markers+labels, right axis
-  traces.push({
+  const directionTrace = {
     x: times, y: wd,
     name: 'TWD ( deg)',
     type: 'scatter', mode: 'lines+markers+text',
@@ -419,8 +451,13 @@ function renderBestForecastChart() {
     textposition: 'top center',
     textfont: { size: 9, color: '#dc2626' },
     connectgaps: false,
-    yaxis: 'y2',
-  });
+    yaxis: 'y2', legendgroup: 'best-wind-direction',
+  };
+  traces.push(directionTrace);
+  if (winner !== forecastData.blend) {
+    traces.push(...forecastRunMarkers(winner, speedTrace, ' kt'),
+      ...forecastRunMarkers(winner, directionTrace, '°'));
+  }
 
   const mobile = window.innerWidth < 700;
   _forecastIsMobile = mobile;
@@ -479,6 +516,20 @@ function renderBestForecastChart() {
 }
 
 // â”€â”€ Chart 2: Ensemble (all selected models + mean Â± 1Ïƒ) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+function comparisonWindTraces(series, values, winnerModelId, unit) {
+  const color = modelColor(series.model_id);
+  const isWinner = series.model_id === winnerModelId;
+  const trace = {
+    x: series.hours.map(h => h.time_utc), y: values,
+    name: comparisonSeriesLabel(series), legendgroup: series.model_id,
+    type: 'scatter', mode: 'lines+markers',
+    line: { color, width: isWinner ? 2 : 1.5, dash: series.comparison_only ? 'dash' : 'solid' },
+    marker: { color, size: isWinner ? 5 : 4 },
+    opacity: 0.85,
+  };
+  return [trace, ...forecastRunMarkers(series, trace, unit)];
+}
+
 function renderEnsembleChart() {
   const row = document.getElementById('fcEnsembleRow');
   const chartDiv = document.getElementById('fcEnsembleChart');
@@ -489,22 +540,9 @@ function renderEnsembleChart() {
   if (selected.length === 0) { row.style.display = 'none'; return; }
   row.style.display = '';
 
-  const traces = [];
-
-  // Individual model lines
-  selected.forEach(series => {
-    const color = modelColor(series.model_id);
-    const isWinner = series.model_id === winner_model_id;
-    const times = series.hours.map(h => h.time_utc);
+  const traces = selected.flatMap(series => {
     const ws_kt = series.hours.map(h => h.ws_ms != null ? +(h.ws_ms * MS_TO_KT).toFixed(1) : null);
-    traces.push({
-      x: times, y: ws_kt,
-      name: comparisonSeriesLabel(series),
-      type: 'scatter', mode: 'lines+markers',
-      line: { color, width: isWinner ? 2 : 1.5, dash: series.comparison_only ? 'dash' : 'solid' },
-      marker: { color, size: isWinner ? 5 : 4 },
-      opacity: 0.85,
-    });
+    return comparisonWindTraces(series, ws_kt, winner_model_id, ' kt');
   });
 
   // Ensemble mean + +/-1 sigma band
@@ -530,21 +568,9 @@ function renderEnsembleDirChart(selected, winner_model_id) {
   const chartDiv = document.getElementById('fcEnsembleDirChart');
   if (!chartDiv) return;
 
-  const traces = [];
-  selected.forEach(series => {
-    const color = modelColor(series.model_id);
-    const isWinner = series.model_id === winner_model_id;
-    const times = series.hours.map(h => h.time_utc);
+  const traces = selected.flatMap(series => {
     const wd = series.hours.map(h => h.wd_deg != null ? +h.wd_deg.toFixed(0) : null);
-    traces.push({
-      x: times, y: wd,
-      name: comparisonSeriesLabel(series),
-      type: 'scatter', mode: 'lines+markers',
-      line: { color, width: isWinner ? 2 : 1.5, dash: series.comparison_only ? 'dash' : 'solid' },
-      marker: { color, size: isWinner ? 5 : 4 },
-      opacity: 0.85,
-      showlegend: false,
-    });
+    return comparisonWindTraces(series, wd, winner_model_id, '°');
   });
 
   fcLocalPlot(chartDiv, traces, {

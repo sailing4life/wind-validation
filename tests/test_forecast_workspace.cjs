@@ -54,7 +54,9 @@ test('station drilldown compares only the selected station and selected model', 
     ]}, plotForecastDetail: (speed, direction) => { plotted = {speed, direction}; },
     openForecastDetail() {}, forecastStationModels() {},
   });
-  for (const name of ['forecastDetailTrace', 'renderForecastStation']) vm.runInContext(sourceFunction('forecast_workspace.js', name), ctx);
+  for (const name of ['forecastDetailTrace', 'forecastStationHistoryWindow', 'renderForecastStation']) {
+    vm.runInContext(sourceFunction('forecast_workspace.js', name), ctx);
+  }
   vm.runInContext('async ' + sourceFunction('forecast_workspace.js', 'openForecastStation'), ctx);
   await ctx.openForecastStation('A');
   assert.equal(plotted.speed[0].y[0], 5 * 1.94384);
@@ -72,4 +74,17 @@ test('station drilldown compares only the selected station and selected model', 
   assert.equal(plotted.speed[0].y[0], 5 * 1.94384);
   assert.equal(plotted.speed[1].y.length, 0, 'missing station forecasts must not be replaced by a pin forecast');
   assert.match(fields.fcDetailStatus.textContent, /No archived forecast history/);
+});
+
+test('Overview station history remains a 12-hour window when Analysis loads two days', () => {
+  const ctx = vm.createContext({});
+  vm.runInContext(sourceFunction('forecast_workspace.js', 'forecastStationHistoryWindow'), ctx);
+  const point = time_utc => ({time_utc});
+  const older = point('2026-11-29T00:00:00Z');
+  const before = point('2026-11-30T04:29:00Z');
+  const boundary = point('2026-11-30T04:30:00Z');
+  const latest = point('2026-11-30T13:30:00-03:00');
+  const result = ctx.forecastStationHistoryWindow([older, boundary], [before, latest]);
+  assert.deepEqual(Array.from(result.series), [boundary]);
+  assert.deepEqual(Array.from(result.observations), [latest]);
 });

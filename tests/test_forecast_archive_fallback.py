@@ -6,9 +6,9 @@ import pytest
 
 from app.catalog import default_model_catalog
 from app.config import Settings
-from app.domain import ForecastValue
+from app.domain import ForecastValue, Station
 from app.repositories import InMemoryRepository
-from app.schemas import ForecastResponse
+from app.schemas import ForecastResponse, ValidatePointResponse
 from app.services import ValidationService
 
 
@@ -78,3 +78,46 @@ def test_openmeteo_outage_uses_exact_point_archive_and_preserves_age(forecast_se
     store.save_forecasts.assert_not_called()  # archive rows are never saved as newly fetched
     serialized = ForecastResponse.model_validate(result).model_dump(mode="json")
     assert serialized["archive_fallbacks"][0]["fetched_at_utc"] == collected.isoformat().replace("+00:00", "Z")
+    assert serialized["models"][0]["hours"][0]["run_time_utc"] is None
+
+
+def test_mixed_forecast_preserves_each_known_cycle_in_the_api(forecast_service):
+    service, _, _, archive = forecast_service
+    now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+    earlier = now - timedelta(hours=12)
+    later = now - timedelta(hours=6)
+    archive.extend([
+        ForecastValue("icon_eu", earlier, now + timedelta(hours=1), 52, 5, 0, -4),
+        ForecastValue("icon_eu", later, now + timedelta(hours=2), 52, 5, 0, -5),
+        ForecastValue("icon_eu", now, now + timedelta(hours=3), 52, 5, 0, -6,
+                      run_time_source="fetched_snapshot", fetched_at_utc=now),
+    ])
+    response = ForecastResponse.model_validate(service.forecast_point(52, 5, "", 0, None, 24))
+    model, = response.models
+    assert model.run_time_utc is None
+    assert [hour.run_time_utc for hour in model.hours] == [earlier, later, None]
+
+
+def test_analysis_marks_the_pin_cycle_and_only_unanimous_station_cycles(forecast_service):
+    service, _, _, archive = forecast_service
+    now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+    earlier = now - timedelta(hours=12)
+    later = now - timedelta(hours=6)
+    shared = now - timedelta(hours=2)
+    mixed = now - timedelta(hours=1)
+    stations = [Station(name, "test", "NL", lat, 5, None) for name, lat in (("a", 52.02), ("b", 52.04))]
+    for time in (shared, mixed):
+        archive.append(ForecastValue("icon_eu", earlier, time, 52, 5, 0, -5))
+        for station in stations:
+            run = later if time == mixed and station.station_id == "b" else earlier
+            archive.append(ForecastValue("icon_eu", run, time, station.lat, station.lon, 0, -6))
+
+    response = ValidatePointResponse.model_validate(service.validate_point(
+        52, 5, 24, 50, fetch_historical_forecasts=False, station_data=(stations, [], []),
+    ))
+    model, = response.time_series
+    by_time = {point.time_utc: point for point in model.points}
+    assert by_time[shared].model_run_time_utc == earlier
+    assert by_time[shared].model_run_time_utc_obs == earlier
+    assert by_time[mixed].model_run_time_utc == earlier
+    assert by_time[mixed].model_run_time_utc_obs is None

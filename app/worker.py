@@ -15,6 +15,7 @@ from .location_fingerprint import LocationFingerprintService
 from .monitoring import LocationMonitoringService
 from .observation_broker import ObservationBroker
 from .repositories import InMemoryRepository
+from .schemas import DEFAULT_ANALYSIS_HISTORY_HOURS
 from .services import ValidationService
 from .storage import PostgresStore
 
@@ -31,7 +32,9 @@ def main() -> None:
     observations = ObservationBroker(repo, SETTINGS)
     validation = ValidationService(repo, observations, forecasts.openmeteo, SETTINGS,
                                    fingerprint_service=LocationFingerprintService(SETTINGS), store=store)
-    monitoring = LocationMonitoringService(repo, forecasts, observations, validation, store)
+    monitoring = LocationMonitoringService(
+        repo, forecasts, observations, validation, store, analysis_hours=DEFAULT_ANALYSIS_HISTORY_HOURS,
+    )
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())

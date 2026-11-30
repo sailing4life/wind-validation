@@ -31,7 +31,7 @@ function renderForecastWorkspace() {
   });
   const descriptions = {
     best: 'Expected wind, gusts and direction. Open a station on Overview to compare with observations.',
-    comparison: 'Compare the selected models at your location. Click a model to include or exclude it.',
+    comparison: 'Click a model to include or exclude it. Diamonds mark the first plotted value from each known run.',
     uncertainty: 'ICON-EPS members show how much the forecast may vary. Load ensemble detail when needed.',
     weather: 'Temperature and hourly rainfall from the loaded models.',
     upperair: 'Compare surface wind with the wind at 925 hPa (about 800 m). Load upper-air detail when needed.',
@@ -119,7 +119,7 @@ async function openForecastStation(stationId, detail = {}) {
   const history = {series, observations, loading: !!detail.archive, failed: false};
   forecastDetailStation = history;
   openForecastDetail(detail.name || station?.name || stationId, 'Station history',
-    'Measured wind and archived 10 m forecast wind at this station. Times use the selected display zone.');
+    'Latest 12 hours of available measured and forecast wind at this station. Times use the selected display zone.');
   forecastStationModels(series, _winnerModelId);
   renderForecastStation();
   if (!detail.archive) return;
@@ -137,9 +137,17 @@ async function openForecastStation(stationId, detail = {}) {
   renderForecastStation();
 }
 
+function forecastStationHistoryWindow(series, observations) {
+  const latest = Math.max(...[...series, ...observations].map(point => Date.parse(point.time_utc)).filter(Number.isFinite));
+  const start = latest - 12 * 3_600_000;
+  const withinWindow = point => Date.parse(point.time_utc) >= start;
+  return {series: series.filter(withinWindow), observations: observations.filter(withinWindow)};
+}
+
 function renderForecastStation() {
   if (!forecastDetailStation) return;
-  const {series, observations, loading, failed} = forecastDetailStation;
+  const {loading, failed} = forecastDetailStation;
+  const {series, observations} = forecastStationHistoryWindow(forecastDetailStation.series, forecastDetailStation.observations);
   const model = document.getElementById('fcDetailModel').value;
   const speed = [forecastDetailTrace(observations, 'obs_ws_ms', 'Observed', '#15803d')];
   const direction = [forecastDetailTrace(observations, 'obs_wd_deg', 'Observed', '#15803d', true)];

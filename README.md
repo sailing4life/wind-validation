@@ -146,9 +146,9 @@ Analysis history and its action are grouped under **Analysis settings** in the
 sidebar; report/model/export options are grouped under **Report options**.
 
 The collector discovers stations around each active location, archives forecasts
-at the location and station coordinates, and prepares a 48-hour forecast plus
-validation evidence. Page loads read that prepared result from Postgres; they do
-not wait for weather sources. An incomplete or failed refresh retains the last
+at the location and station coordinates, and prepares a 24-hour forecast plus
+48 hours of Analysis history. Page loads read the prepared result directly from
+Postgres. An incomplete or failed refresh retains the last
 complete result and reports the failure. The browser checks for saved updates
 every minute while visible. Open-Meteo future point requests share an hourly
 cache; observation/derived-result cycles default to three hours, plus processing
@@ -184,10 +184,11 @@ its prepared result. The API additions are:
 
 ## Bias windows and forecast provenance
 
-Live wind correction and model scoring/weights use the rolling **6 hours** ending
-at the computation time, including subhour observations. The default Analysis
-history is also 6 hours; a manually selected longer analysis does not change the
-forecast's evidence window. Responses report the actual evidence start/end.
+Live wind correction and forecast model weights use the rolling **6 hours**
+ending at computation time, including subhour observations. Analysis defaults
+to **48 hours** of history and the Forecast station plots show up to **12 hours**
+of available station history. Model charts mark the first plotted value of a
+known model cycle. Responses report the actual evidence start and end.
 Forecast evidence is reused for at most five minutes during on-demand requests;
 the background collection schedule and forecast HTTP cache remain unchanged.
 

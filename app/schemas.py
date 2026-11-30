@@ -3,7 +3,9 @@ from __future__ import annotations
 from datetime import date, datetime
 from pydantic import BaseModel, Field, model_validator
 
-from .config import DEFAULT_ANALYSIS_HOURS, DEFAULT_FORECAST_HOURS
+from .config import DEFAULT_FORECAST_HOURS
+
+DEFAULT_ANALYSIS_HISTORY_HOURS = 48
 
 
 class SaveLocationRequest(BaseModel):
@@ -35,7 +37,7 @@ class LocationMonitoringRequest(BaseModel):
 class ValidatePointRequest(BaseModel):
     lat: float = Field(ge=-90.0, le=90.0)
     lon: float = Field(ge=-180.0, le=180.0)
-    hours_back: int = Field(default=DEFAULT_ANALYSIS_HOURS, ge=1, le=168)
+    hours_back: int = Field(default=DEFAULT_ANALYSIS_HISTORY_HOURS, ge=1, le=168)
     radius_km: float = Field(default=50.0, gt=0.0, le=150.0)
 
 
@@ -110,8 +112,10 @@ class TimeSeriesPointDTO(BaseModel):
     obs_wd_deg: float | None = None
     model_ws_ms: float | None = None
     model_wd_deg: float | None = None
+    model_run_time_utc: datetime | None = None
     model_ws_ms_obs: float | None = None
     model_wd_deg_obs: float | None = None
+    model_run_time_utc_obs: datetime | None = None
 
 
 class ModelTimeSeriesDTO(BaseModel):
@@ -184,6 +188,7 @@ class ForecastRequest(BaseModel):
 
 class ForecastHour(BaseModel):
     time_utc: datetime
+    run_time_utc: datetime | None = None
     ws_ms: float | None = None
     gust_ms: float | None = None
     wd_deg: float | None = None

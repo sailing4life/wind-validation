@@ -44,7 +44,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import matplotlib.colors as mcolors
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageEnhance
 
 logger = logging.getLogger("wind_validation.windmap")
 
@@ -170,6 +170,12 @@ def _fetch_one_tile(client: httpx.Client, x: int, y: int, zoom: int) -> Image.Im
     return image
 
 
+def _light_basemap(image: Image.Image) -> Image.Image:
+    muted = ImageEnhance.Color(image).enhance(0.24)
+    tint = Image.new("RGB", image.size, "#f5f8fb")
+    return Image.blend(muted, tint, 0.24)
+
+
 def _get_basemap(
     lat_min: float, lat_max: float,
     lon_min: float, lon_max: float,
@@ -199,6 +205,7 @@ def _get_basemap(
                 logger.warning("Tile (%d,%d) failed: %s", cx + x0, ry + y0, exc)
     if not loaded:
         raise RuntimeError("OpenStreetMap background is temporarily unavailable.")
+    canvas = _light_basemap(canvas)
     if loaded < len(tile_list):
         canvas.info["partial_basemap"] = True
     lat_nw, lon_nw = _tile_nw(x0,     y0,     zoom)
@@ -290,9 +297,7 @@ def _clip_and_pack(
     """
     # ── coordinates (lazy access — no data loaded yet) ────────────────────────
     lats_all = u_da.latitude.values
-    lons_all = u_da.longitude.values.copy()
-    if lons_all.max() > 180:
-        lons_all = np.where(lons_all > 180, lons_all - 360, lons_all)
+    lons_all = _map_longitudes(u_da.longitude.values)
 
     lat_idx = np.where((lats_all >= lat_min) & (lats_all <= lat_max))[0]
     lon_idx = np.where((lons_all >= lon_min) & (lons_all <= lon_max))[0]
@@ -1049,6 +1054,50 @@ def _fetch_aladin_cz(
 
 # ── local upload ───────────────────────────────────────────────────────────────
 
+def _map_longitudes(values: np.ndarray) -> np.ndarray:
+    return np.where(values > 180, values - 360, values)
+
+
+def _fit_grib_view(
+    lats: np.ndarray, lons: np.ndarray, lat: float, lon: float,
+) -> tuple[float, float, float, float]:
+    """Fit a compact native grid and its pin, or keep a local view of a broad grid."""
+    max_map_lat = math.degrees(math.atan(math.sinh(math.pi)))
+    polar_error = "The GRIB map view extends beyond the OpenStreetMap latitude limit."
+    if not -max_map_lat < lat < max_map_lat:
+        raise ValueError(polar_error)
+    if lats.ndim != 1 or lons.ndim != 1 or lats.size < 2 or lons.size < 2:
+        raise ValueError("Wind maps require a regular GRIB grid with at least two rows and columns.")
+    south, north = float(lats.min()), float(lats.max())
+    west, east = float(lons.min()), float(lons.max())
+    if not (south < north and west < east):
+        raise ValueError("The GRIB grid must have a usable latitude and longitude extent.")
+    if (south > lat + AREA_LAT_DEG or north < lat - AREA_LAT_DEG
+            or west > lon + AREA_LON_DEG or east < lon - AREA_LON_DEG):
+        raise ValueError("The selected pin is outside the GRIB map area.")
+
+    south, north = min(south, lat), max(north, lat)
+    west, east = min(west, lon), max(east, lon)
+    height, width = north - south, east - west
+    if height <= 2 * AREA_LAT_DEG and width <= 2 * AREA_LON_DEG:
+        center_lat, center_lon = (south + north) / 2, (west + east) / 2
+        # Leave space for the marker at a grid edge and for adjacent geography.
+        height, width = max(0.018, height * 1.12), max(0.018, width * 1.12)
+    else:
+        center_lat, center_lon = lat, lon
+        height, width = 2 * AREA_LAT_DEG, 2 * AREA_LON_DEG
+
+    # Use local ground distances: a degree of longitude shrinks towards the poles.
+    longitude_scale = math.cos(math.radians(center_lat))
+    aspect = FIG_W_PX / FIG_H_PX
+    width = max(width, height * aspect / longitude_scale)
+    height = width * longitude_scale / aspect
+    south, north = center_lat - height / 2, center_lat + height / 2
+    if not -max_map_lat < south < north < max_map_lat:
+        raise ValueError(polar_error)
+    return south, north, center_lon - width / 2, center_lon + width / 2
+
+
 def _fetch_local_grib(
     lat_min: float, lat_max: float,
     lon_min: float, lon_max: float,
@@ -1289,6 +1338,60 @@ def _step_frame_indices(times_utc: list[str], step_hours: int):
             next_at = stamp + step
 
 
+def _crop_grib_basemap(
+    basemap: Image.Image, extent: tuple[float, float, float, float],
+    view: tuple[float, float, float, float],
+) -> Image.Image:
+    """Trim the partially visible edge tiles to the exact planned image extent."""
+    west_tiles, east_tiles, south_tiles, north_tiles = extent
+    south, north, west, east = view
+    x_scale = basemap.width / (east_tiles - west_tiles)
+
+    def mercator_y(lat: float) -> float:
+        return math.asinh(math.tan(math.radians(lat)))
+
+    tile_y_top = mercator_y(north_tiles)
+    y_scale = basemap.height / (tile_y_top - mercator_y(south_tiles))
+    left, right = (west - west_tiles) * x_scale, (east - west_tiles) * x_scale
+    top = (tile_y_top - mercator_y(north)) * y_scale
+    bottom = (tile_y_top - mercator_y(south)) * y_scale
+    cropped = basemap.transform(
+        (max(1, round(right - left)), max(1, round(bottom - top))),
+        Image.Transform.EXTENT, (left, top, right, bottom), Image.Resampling.BILINEAR,
+    )
+    cropped.info.update(basemap.info)
+    return cropped
+
+
+def _wind_map_inputs(lat: float, lon: float, model_param: str, hours: int):
+    """Load the same map viewport and model data for PNG and GIF output."""
+    if model_param.startswith("local_upload:"):
+        u_wind, v_wind = _cfgrib_wind(model_param.split(":", 1)[1])
+        lats, lons = u_wind.latitude.values, _map_longitudes(u_wind.longitude.values)
+        view = _fit_grib_view(lats, lons, lat, lon)
+        south, north, west, east = view
+        # Keep the bracketing grid points for interpolation at the viewport edge.
+        lat_step = float(abs(lats[1] - lats[0]))
+        lon_step = float(abs(lons[1] - lons[0]))
+        grid = _clip_and_pack(u_wind, v_wind, south - lat_step, north + lat_step, west - lon_step, east + lon_step, hours)
+        zoom = min(16, max(0, round(math.log2(360 * FIG_W_PX / (TILE_PX * (east - west))))))
+        basemap, tile_extent = _get_basemap(*view, zoom=zoom)
+        return grid, _crop_grib_basemap(basemap, tile_extent, view), (west, east, south, north)
+
+    bounds = (lat - AREA_LAT_DEG, lat + AREA_LAT_DEG, lon - AREA_LON_DEG, lon + AREA_LON_DEG)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        bmap = pool.submit(_get_basemap, *bounds)
+        grid = pool.submit(_fetch_grib_grid, *bounds, model_param, hours, lat, lon)
+        basemap, extent = bmap.result()
+        return grid.result(), basemap, extent
+
+
+def _wind_barb_stride(lats: np.ndarray, extent: tuple[float, float, float, float] | None) -> int:
+    lat_res = float(abs(lats[1] - lats[0])) if len(lats) > 1 else BARB_SPACING_DEG
+    spacing = min(BARB_SPACING_DEG, (extent[3] - extent[2]) / 10) if extent else BARB_SPACING_DEG
+    return max(1, round(spacing / lat_res))
+
+
 def generate_wind_gif(
     lat: float,
     lon: float,
@@ -1299,31 +1402,16 @@ def generate_wind_gif(
     end_iso:      str = "",      # ISO8601 UTC — only include frames <= this time
 ) -> bytes:
     """Generate an animated wind barb GIF from the requested native GRIB source."""
-    import concurrent.futures
-
-    lat_min, lat_max = lat - AREA_LAT_DEG, lat + AREA_LAT_DEG
-    lon_min, lon_max = lon - AREA_LON_DEG, lon + AREA_LON_DEG
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-        bmap_fut = pool.submit(_get_basemap, lat_min, lat_max, lon_min, lon_max)
-        grid_fut = pool.submit(
-            _fetch_grib_grid,
-            lat_min, lat_max, lon_min, lon_max,
-            model_param, hours, lat, lon,
-        )
-        basemap, extent = bmap_fut.result()
-        lats, lons, u_arr, v_arr, labels, times_utc = grid_fut.result()
+    (lats, lons, u_arr, v_arr, labels, times_utc), basemap, extent = _wind_map_inputs(lat, lon, model_param, hours)
 
     times_utc, labels, u_arr, v_arr = _filter_by_range(
         times_utc, labels, u_arr, v_arr, start_iso, end_iso
     )
 
-    # Compute barb stride so barb spacing ≈ BARB_SPACING_DEG
-    lat_res = float(abs(lats[1] - lats[0])) if len(lats) > 1 else BARB_SPACING_DEG
-    barb_stride = max(1, round(BARB_SPACING_DEG / lat_res))
+    barb_stride = _wind_barb_stride(lats, extent)
     logger.info(
-        "Grid %dx%d (%.3f°), barb stride=%d, %d frames",
-        len(lats), len(lons), lat_res, barb_stride, len(labels),
+        "Grid %dx%d, barb stride=%d, %d frames",
+        len(lats), len(lons), barb_stride, len(labels),
     )
 
     frames: list[Image.Image] = []
@@ -1356,32 +1444,15 @@ def generate_wind_frames(
     Suitable for embedding as ``<img src="data:image/png;base64,...">`` in an HTML report.
     """
     import base64
-    import concurrent.futures
-
-    lat_min, lat_max = lat - AREA_LAT_DEG, lat + AREA_LAT_DEG
-    lon_min, lon_max = lon - AREA_LON_DEG, lon + AREA_LON_DEG
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-        bmap_fut = pool.submit(_get_basemap, lat_min, lat_max, lon_min, lon_max)
-        grid_fut = pool.submit(
-            _fetch_grib_grid,
-            lat_min, lat_max, lon_min, lon_max,
-            model_param, hours, lat, lon,
-        )
-        basemap, extent = bmap_fut.result()
-        lats, lons, u_arr, v_arr, labels, times_utc = grid_fut.result()
+    (lats, lons, u_arr, v_arr, labels, times_utc), basemap, extent = _wind_map_inputs(lat, lon, model_param, hours)
 
     times_utc, labels, u_arr, v_arr = _filter_by_range(
         times_utc, labels, u_arr, v_arr, start_iso, end_iso
     )
 
-    lat_res = float(abs(lats[1] - lats[0])) if len(lats) > 1 else BARB_SPACING_DEG
-    barb_stride = max(1, round(BARB_SPACING_DEG / lat_res))
+    barb_stride = _wind_barb_stride(lats, extent)
 
     FRAME_DPI    = 96
-    FRAME_W_PX   = 900
-    FRAME_H_PX   = 680
-
     result: list[dict] = []
     for t_idx in _step_frame_indices(times_utc, max(1, step_hours)):
         label, time_utc = labels[t_idx], times_utc[t_idx]
@@ -1392,8 +1463,8 @@ def generate_wind_frames(
             lat, lon, label,
             barb_stride=barb_stride,
             dpi=FRAME_DPI,
-            fig_w_px=FRAME_W_PX,
-            fig_h_px=FRAME_H_PX,
+            fig_w_px=FIG_W_PX,
+            fig_h_px=FIG_H_PX,
         )
         buf = io.BytesIO()
         img.save(buf, format="PNG", optimize=True)

@@ -67,10 +67,10 @@ test('followed and free locations both request the chosen forecast horizon', asy
   }
 });
 
-test('default inputs are twelve hours of Analysis and 24 of Forecast', async () => {
+test('default inputs are 48 hours of Analysis and 24 of Forecast', async () => {
   const {context, calls, element} = setup();
   const html = readFileSync(path.join(__dirname, '../app/static/index.html'), 'utf8');
-  assert.match(html, /id="hoursBack"[^>]+value="12"/);
+  assert.match(html, /id="hoursBack"[^>]+value="48"/);
   const defaultHours = html.match(/id="fcHoursAhead"[^>]+value="(\d+)"/)[1];
   assert.equal(defaultHours, '24');
   element('fcHoursAhead').defaultValue = defaultHours;

@@ -32,7 +32,17 @@ from .observation_broker import ObservationBroker
 from .openmeteo_client import async_get_openmeteo, openmeteo_client
 from .repositories import InMemoryRepository
 from .storage import PostgresStore
-from .schemas import ForecastPushRequest, ForecastRequest, ForecastResponse, FreshnessDTO, LocationMonitoringRequest, SaveLocationRequest, ValidatePointRequest, ValidatePointResponse
+from .schemas import (
+    DEFAULT_ANALYSIS_HISTORY_HOURS,
+    ForecastPushRequest,
+    ForecastRequest,
+    ForecastResponse,
+    FreshnessDTO,
+    LocationMonitoringRequest,
+    SaveLocationRequest,
+    ValidatePointRequest,
+    ValidatePointResponse,
+)
 from .services import ValidationService, run_hourly_refresh
 
 # Only one windmap generation at a time — GRIB download + rendering is memory-heavy
@@ -68,7 +78,9 @@ validation_service = ValidationService(
     repo, broker, forecast_broker.openmeteo, SETTINGS,
     fingerprint_service=fingerprint_service, store=store, wrf_archive_root=WRF_GRIB_DIR,
 )
-monitoring_service = LocationMonitoringService(repo, forecast_broker, broker, validation_service, store)
+monitoring_service = LocationMonitoringService(
+    repo, forecast_broker, broker, validation_service, store, analysis_hours=DEFAULT_ANALYSIS_HISTORY_HOURS,
+)
 ingestion_service.monitoring_service = monitoring_service
 
 _stop_event = asyncio.Event()

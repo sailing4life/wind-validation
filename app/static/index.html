@@ -101,7 +101,7 @@
 
       <details id="analysisOptions" class="analysis-settings"><summary>Analysis settings</summary>
       <p>Compare past forecasts with station observations.</p>
-      <label>History (hours)<input id="hoursBack" type="number" step="1" value="12" min="1" max="168" /></label>
+      <label>Analysis history (hours)<input id="hoursBack" type="number" step="1" value="48" min="1" max="168" /></label>
       <button id="run" title="Analyse recent observations and prepare a forecast">Analyse + Forecast</button>
       <div id="meta" class="meta-block"></div>
       </details>
@@ -170,6 +170,7 @@
             <div class="chart-footer">
               <span class="legend-swatch obs-swatch"></span> Observed &nbsp;
               <span style="color:#94a3b8;font-size:11px"> &ndash;&nbsp; model colors match toggles above</span>
+              <span title="First plotted value from a known model cycle">&nbsp; ◇ Model run</span>
               <span class="chart-tz">UTC</span>
             </div>
             <section class="validation-ranking" aria-labelledby="ranking-heading">
@@ -645,12 +646,12 @@
   <script src="/static/timezone.js?v=1"></script>
   <script src="/static/rio.js?v=1"></script>
   <script src="/static/overview_imagery.js?v=2"></script>
-  <script src="/static/app.js?v=51"></script>
+  <script src="/static/app.js?v=52"></script>
   <script src="/static/overview_map.js?v=4"></script>
-  <script src="/static/forecast.js?v=55"></script>
+  <script src="/static/forecast.js?v=56"></script>
   <script src="/static/weather.js?v=32"></script>
   <script src="/static/briefing.js?v=49"></script>
-  <script src="/static/forecast_workspace.js?v=5"></script>
+  <script src="/static/forecast_workspace.js?v=6"></script>
   <script src="/static/navigation.js?v=2"></script>
 </body>
 </html>

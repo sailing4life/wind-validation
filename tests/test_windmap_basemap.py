@@ -51,6 +51,15 @@ def test_basemap_reports_provider_failure_instead_of_returning_a_blank_map(monke
         windmap._get_basemap(-23.0, -22.95, -43.19, -43.13)
 
 
+def test_light_basemap_mutes_road_colours_and_retains_water_contrast():
+    image = Image.new("RGB", (3, 1))
+    image.putdata([(237, 211, 209), (242, 239, 233), (170, 211, 223)])
+    road, land, water = list(windmap._light_basemap(image).getdata())
+    assert max(road) - min(road) < 15
+    assert sum(land) - sum(water) > 50
+    assert water[2] - water[0] > 8
+
+
 def test_land_and_water_remain_distinct_at_top_of_wind_color_scale():
     basemap = Image.new("RGB", (400, 300), "#e7eadf")
     basemap.paste("#9abed2", (200, 0, 400, 300))

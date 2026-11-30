@@ -14,7 +14,7 @@ def test_push_original_wrf_grib_and_render_its_wind_maps(tmp_path, monkeypatch):
     monkeypatch.setattr(main.SETTINGS, "ingest_token", "test-ingest-token")
     monkeypatch.setattr(main, "WRF_GRIB_DIR", tmp_path)
     monkeypatch.setattr(main, "store", Mock(enabled=False))
-    monkeypatch.setattr(windmap, "_get_basemap", lambda south, north, west, east: (
+    monkeypatch.setattr(windmap, "_get_basemap", lambda south, north, west, east, *, zoom: (
         Image.new("RGB", (256, 256), (230, 235, 240)), (west, east, south, north),
     ))
     client = TestClient(main.app)

@@ -64,12 +64,16 @@ def compare_forecasts(previous: dict | None, current: dict, now: datetime) -> di
 
 
 class LocationMonitoringService:
-    def __init__(self, repo, forecast_broker, observation_broker, validation_service, store) -> None:
+    def __init__(
+        self, repo, forecast_broker, observation_broker, validation_service, store, *,
+        analysis_hours: int | None = None,
+    ) -> None:
         self.repo = repo
         self.forecast_broker = forecast_broker
         self.observation_broker = observation_broker
         self.validation_service = validation_service
         self.store = store
+        self.analysis_hours = analysis_hours
         self._lock = threading.Lock()
         self._errors: dict[int, str] = {}
 
@@ -147,7 +151,7 @@ class LocationMonitoringService:
                 logger.warning("Future archive failed for %s at %s", model.model_id, location["id"], exc_info=True)
         # Fetch observations once for the visible Analysis and rolling forecast evidence.
         evidence_end = datetime.now(UTC)
-        analysis_hours = settings.default_hours_back
+        analysis_hours = self.analysis_hours if self.analysis_hours is not None else settings.default_hours_back
         weight_hours = settings.forecast_weight_hours
         evidence_start = evidence_end.replace(minute=0, second=0, microsecond=0) - timedelta(
             hours=max(analysis_hours, weight_hours),
