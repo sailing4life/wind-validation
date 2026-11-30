@@ -241,7 +241,7 @@ def push_wrf_grib(
         raise HTTPException(status_code=503, detail="The WRF file archive is unavailable") from exc
     if store.enabled and datetime.fromisoformat(archive["last_valid_time_utc"]) >= datetime.now(UTC):
         background_tasks.add_task(_refresh_wrf_locations, archive["coverage_bbox"])
-    return {**archive, "model_id": "wrf_rio"}
+    return archive
 
 
 def _refresh_wrf_locations(bbox: dict[str, float]) -> None:

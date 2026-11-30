@@ -2,6 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from hashlib import sha256
 from io import BytesIO
+import json
 
 import eccodes
 import pytest
@@ -9,7 +10,25 @@ import pytest
 from app import wrf_archive
 
 
-def grib_message(name, values, *, run_hour=6, lead_minutes=0, grid_relative=False):
+WRF_1KM_GRID = {
+    "latitudeOfFirstGridPointInDegrees": -22.895,
+    "latitudeOfLastGridPointInDegrees": -22.905,
+    "longitudeOfFirstGridPointInDegrees": 316.79,
+    "longitudeOfLastGridPointInDegrees": 316.81,
+    "iDirectionIncrementInDegrees": 0.01,
+    "jDirectionIncrementInDegrees": 0.01,
+}
+WRF_333M_GRID = {
+    "latitudeOfFirstGridPointInDegrees": -22.898501,
+    "latitudeOfLastGridPointInDegrees": -22.901499,
+    "longitudeOfFirstGridPointInDegrees": 316.796745,
+    "longitudeOfLastGridPointInDegrees": 316.803255,
+    "iDirectionIncrementInDegrees": 0.003255,
+    "jDirectionIncrementInDegrees": 0.002998,
+}
+
+
+def grib_message(name, values, *, run_hour=6, lead_minutes=0, grid_relative=False, grid=None):
     message = eccodes.codes_grib_new_from_samples("regular_ll_sfc_grib2")
     try:
         settings = {
@@ -25,6 +44,8 @@ def grib_message(name, values, *, run_hour=6, lead_minutes=0, grid_relative=Fals
             "shortName": name,
             "uvRelativeToGrid": int(grid_relative),
         }
+        if grid is not None:
+            settings.update(grid)
         for key, value in settings.items():
             eccodes.codes_set(message, key, value)
         eccodes.codes_set_values(message, values)
@@ -33,14 +54,15 @@ def grib_message(name, values, *, run_hour=6, lead_minutes=0, grid_relative=Fals
         eccodes.codes_release(message)
 
 
-def grib_run(run_hour=6):
+def grib_run(run_hour=6, *, grid=None, leads=(0, 30, 60)):
     data = b""
-    for lead in (0, 30, 60):
-        data += grib_message("10u", [-2, -3, -4, -5, -6, -7], run_hour=run_hour, lead_minutes=lead)
-        data += grib_message("10v", [3, 4, 5, 6, 7, 8], run_hour=run_hour, lead_minutes=lead)
-        data += grib_message("i10fg", [9] * 6, run_hour=run_hour, lead_minutes=lead)
-        data += grib_message("2t", [293.15] * 6, run_hour=run_hour, lead_minutes=lead)
-        data += grib_message("msl", [101400] * 6, run_hour=run_hour, lead_minutes=lead)
+    for lead in leads:
+        shared = {"run_hour": run_hour, "lead_minutes": lead, "grid": grid}
+        data += grib_message("10u", [-2, -3, -4, -5, -6, -7], **shared)
+        data += grib_message("10v", [3, 4, 5, 6, 7, 8], **shared)
+        data += grib_message("i10fg", [9] * 6, **shared)
+        data += grib_message("2t", [293.15] * 6, **shared)
+        data += grib_message("msl", [101400] * 6, **shared)
     return data
 
 
@@ -126,3 +148,29 @@ def test_archive_skips_one_unreadable_run_when_loading_history(tmp_path):
     rows = wrf_archive.sample_wrf_gribs(tmp_path, [(-22.9, -43.2)], start, end)
     assert len(rows) == 3
     assert all(row.run_time_utc == datetime.fromisoformat(older["run_time_utc"]) for row in rows)
+
+
+
+@pytest.mark.parametrize(
+    ("grid", "model_id"),
+    [(WRF_1KM_GRID, "wrf_rio"), (WRF_333M_GRID, "wrf_333m")],
+)
+def test_archive_infers_resolution_for_legacy_manifest(tmp_path, grid, model_id):
+    data = grib_run(grid=grid, leads=(360, 390, 420))
+    run = wrf_archive.import_wrf_grib(BytesIO(data), "old.grib2", tmp_path)
+    assert run["model_id"] == model_id
+
+    # Legacy archives have the geometry and timing, but no persisted model ID.
+    legacy_fields = {
+        "run_id", "filename", "size_bytes", "fetched_at_utc", "grid_shape", "coverage_bbox",
+        "run_time_utc", "first_valid_time_utc", "last_valid_time_utc", "valid_times_utc",
+    }
+    manifest = tmp_path / run["run_id"] / "manifest.json"
+    manifest.write_text(json.dumps({key: run[key] for key in legacy_fields}), encoding="utf-8")
+
+    assert wrf_archive.wrf_grib_metadata(tmp_path, run["run_id"])["model_id"] == model_id
+    valid = datetime(2026, 11, 30, 12, 30, tzinfo=UTC)
+    row, = wrf_archive.sample_wrf_grib(tmp_path, run["run_id"], [(-22.9, -43.2)], valid, valid)
+    assert row.model_id == model_id
+    assert row.run_time_utc == datetime(2026, 11, 30, 6, 0, tzinfo=UTC)
+    assert row.valid_time_utc == valid

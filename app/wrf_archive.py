@@ -16,8 +16,9 @@ from typing import BinaryIO, Iterable
 import eccodes
 import numpy as np
 
+from .catalog import WRF_1KM_ID, WRF_333M_ID
 from .domain import ForecastValue
-from .geo import in_bbox
+from .geo import haversine_km, in_bbox
 
 logger = logging.getLogger(__name__)
 
@@ -103,6 +104,18 @@ def _grid(message) -> tuple:
     return grid
 
 
+def _model_id_for_grid(shape: list[int], bbox: dict[str, float]) -> str:
+    nj, ni = shape
+    lat = (bbox["min_lat"] + bbox["max_lat"]) / 2
+    lon = (bbox["min_lon"] + bbox["max_lon"]) / 2
+    di = (bbox["max_lon"] - bbox["min_lon"]) / (ni - 1)
+    dj = (bbox["max_lat"] - bbox["min_lat"]) / (nj - 1)
+    dx = haversine_km(lat, lon, lat, lon + di)
+    dy = haversine_km(lat, lon, lat + dj, lon)
+    # Allow for conversion from the WRF nest to a regular lat/lon export.
+    return WRF_333M_ID if 0.28 <= dx <= 0.39 and 0.28 <= dy <= 0.39 else WRF_1KM_ID
+
+
 def _inspect(path: Path) -> dict:
     geometry = None
     initialization = None
@@ -135,17 +148,20 @@ def _inspect(path: Path) -> dict:
 
     valid_times = [_iso(valid) for valid in sorted(fields_by_time)]
     ni, nj, _, lat_first, lat_last, lon_first, lon_last, *_ = geometry
+    grid_shape = [nj, ni]
+    bbox = {
+        "min_lat": min(lat_first, lat_last), "max_lat": max(lat_first, lat_last),
+        "min_lon": min(_longitude(lon_first), _longitude(lon_last)),
+        "max_lon": max(_longitude(lon_first), _longitude(lon_last)),
+    }
     return {
+        "model_id": _model_id_for_grid(grid_shape, bbox),
         "run_time_utc": _iso(initialization),
         "first_valid_time_utc": valid_times[0],
         "last_valid_time_utc": valid_times[-1],
         "valid_times_utc": valid_times,
-        "grid_shape": [nj, ni],
-        "coverage_bbox": {
-            "min_lat": min(lat_first, lat_last), "max_lat": max(lat_first, lat_last),
-            "min_lon": min(_longitude(lon_first), _longitude(lon_last)),
-            "max_lon": max(_longitude(lon_first), _longitude(lon_last)),
-        },
+        "grid_shape": grid_shape,
+        "coverage_bbox": bbox,
     }
 
 
@@ -158,8 +174,11 @@ def wrf_grib_metadata(root: Path, run_id: str) -> dict | None:
         meta = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
         if (meta["run_id"] == run_id and meta["size_bytes"] == (directory / _GRIB_FILENAME).stat().st_size
                 and "run_time_utc" in meta):
+            if "model_id" not in meta:
+                # Legacy manifests already contain the validated grid geometry.
+                meta["model_id"] = _model_id_for_grid(meta["grid_shape"], meta["coverage_bbox"])
             return meta
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, ZeroDivisionError):
         pass
     return None
 
@@ -279,5 +298,6 @@ def _sample(path: Path, run: dict, coords, start: datetime, end: datetime) -> li
                 extras["temp_c"] = temperature - 273.15
             if (pressure := extras.get("pressure_msl_hpa")) is not None:
                 extras["pressure_msl_hpa"] = pressure / 100.0
-            rows.append(ForecastValue("wrf_rio", run_time, valid, lat, lon, u, v, fetched_at_utc=fetched_at, **extras))
+            rows.append(ForecastValue(run["model_id"], run_time, valid, lat, lon, u, v,
+                                      fetched_at_utc=fetched_at, **extras))
     return rows

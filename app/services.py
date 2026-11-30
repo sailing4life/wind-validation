@@ -16,7 +16,15 @@ import httpx
 from .cache import TTLCache
 from .openmeteo_client import get_openmeteo
 from .calibration import CalibrationSample, band_from_sigma, bias_drift, blend_hour, calibrate, circular_delta, scale_gust
-from .catalog import RIO_COMPARISON_IMPORTS, RIO_PUSH_MODEL_IDS, WRF_GFS_3KM_ID, select_candidate_models
+from .catalog import (
+    NATIVE_WRF_MODEL_IDS,
+    RIO_COMPARISON_IMPORTS,
+    RIO_PUSH_MODEL_IDS,
+    WRF_1KM_ID,
+    WRF_333M_ID,
+    WRF_GFS_3KM_ID,
+    select_candidate_models,
+)
 from .config import Settings
 from .domain import ForecastValue, Observation, ScoreRow, Station
 from .forecast_adapters import OpenMeteoForecastAdapter
@@ -31,7 +39,6 @@ from .scoring import compute_metrics, speed_dir_to_uv, uv_to_speed_dir
 logger = logging.getLogger("wind_validation")
 
 _ALADIN_CZ_ID = "aladin_cz"
-_WRF_RIO_ID = "wrf_rio"
 # On-demand models with no live server fetch: their runs arrive via the push
 # ingest endpoint and are only ever read back from the durable archive.
 _PUSH_ONLY_IDS = {"fuxicfd_palma"} | RIO_PUSH_MODEL_IDS
@@ -502,7 +509,7 @@ class ValidationService:
 
         # On-demand fetch: augment index with exact pin + obs station coordinates
         all_coords = list({(lat, lon)} | {(s.lat, s.lon) for s in stations})
-        if self.wrf_archive_root is not None and any(model.model_id == _WRF_RIO_ID for model in candidates):
+        if self.wrf_archive_root is not None and any(model.model_id in NATIVE_WRF_MODEL_IDS for model in candidates):
             try:
                 from .wrf_archive import sample_wrf_gribs
 
@@ -568,11 +575,14 @@ class ValidationService:
             for fv in fvs:
                 if fv.run_time_source == "source" and fv.run_time_utc and (mid not in latest_run or fv.run_time_utc > latest_run[mid]):
                     latest_run[mid] = fv.run_time_utc
-                if mid in RIO_COMPARISON_IMPORTS and (
+                if mid in RIO_PUSH_MODEL_IDS and (
                     fv.fetched_at_utc is None or fv.fetched_at_utc > fv.valid_time_utc
                 ):
                     late_imports.add(mid)
-        candidates = [m for m in candidates if m.model_id != WRF_GFS_3KM_ID or m.model_id in latest_run]
+        candidates = [
+            model for model in candidates
+            if model.model_id not in {WRF_GFS_3KM_ID, WRF_333M_ID} or model.model_id in latest_run
+        ]
 
         def nearest_fc(model_id: str, slat: float, slon: float, t: datetime, not_after: datetime | None = None):
             return nearest_forecast(fc_index.get((model_id, t), []), slat, slon, not_after)
@@ -775,7 +785,7 @@ class ValidationService:
                     "model_run_time_utc_obs": next(iter(station_runs)) if len(station_runs) == 1 else None,
                 })
             series = {"model_id": model.model_id, "points": points}
-            if model.model_id in RIO_COMPARISON_IMPORTS and model.model_id in latest_run:
+            if model.model_id in RIO_PUSH_MODEL_IDS and model.model_id in latest_run:
                 series.update(provider=model.provider, comparison_only=True, retrospective=model.model_id in late_imports)
             time_series.append(series)
 
@@ -921,7 +931,7 @@ class ValidationService:
         return comparisons
 
     def _native_wrf_forecast(
-        self, lat: float, lon: float, start: datetime, end: datetime, available_at: datetime,
+        self, model_id: str, lat: float, lon: float, start: datetime, end: datetime, available_at: datetime,
     ) -> tuple[list[ForecastValue], str | None]:
         root = self.wrf_archive_root
         if root is None:
@@ -936,6 +946,8 @@ class ValidationService:
             return [], None
 
         for run in runs:
+            if run.get("model_id", WRF_1KM_ID) != model_id:
+                continue
             run_id = run["run_id"]
             try:
                 rows = sample_wrf_grib(root, run_id, [(lat, lon)], start, end)
@@ -1010,8 +1022,8 @@ class ValidationService:
             comparison_only = getattr(model, "comparison_only", False)
             native_grib_id = None
             try:
-                if model.model_id == _WRF_RIO_ID and rio_bay:
-                    fvs, native_grib_id = self._native_wrf_forecast(lat, lon, now, end, calibration_now)
+                if model.model_id in NATIVE_WRF_MODEL_IDS and rio_bay:
+                    fvs, native_grib_id = self._native_wrf_forecast(model.model_id, lat, lon, now, end, calibration_now)
                 elif model.model_id in _PUSH_ONLY_IDS:
                     fvs = []  # filled from the pushed archive by the fallback below
                 elif model.model_id == _OPENWRF_ID:

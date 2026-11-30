@@ -32,6 +32,37 @@ test('briefing filters by instants across offset formats and allows the first ho
   assert.deepEqual(ctx.bfFilterHours(rows), [rows[0]]);
 });
 
+test('Rio briefing selects native wind maps independently for both WRF resolutions', () => {
+  const selector = {value: ''};
+  const fields = {bfModelOverride: selector};
+  const fine = {model_id: 'wrf_333m', provider: 'WRF 333 m', native_grib_id: 'fine-archive'};
+  const coarse = {model_id: 'wrf_rio', provider: 'WRF 1 km', native_grib_id: 'coarse-archive'};
+  const other = {model_id: 'gfs_global'};
+  const forecastData = {models: [fine, coarse, other]};
+  const ctx = vm.createContext({document: {getElementById: id => fields[id]}, forecastData,
+    _winnerModelId: 'gfs_global', bfRegionIsRio: () => true,
+  });
+  for (const name of ['bfGetActiveModel', 'bfNativeWindmapModel', 'bfModelLabel']) {
+    vm.runInContext(sourceFunction('briefing.js', name), ctx);
+  }
+  assert.equal(ctx.bfModelLabel(fine), 'WRF 333 m');
+  assert.equal(ctx.bfModelLabel(coarse), 'WRF 1 km');
+  assert.equal(ctx.bfModelLabel(other), 'gfs_global');
+  assert.equal(ctx.bfNativeWindmapModel(), 'wrf_grib_coarse-archive');
+  selector.value = 'wrf_333m';
+  assert.equal(ctx.bfNativeWindmapModel(), 'wrf_grib_fine-archive');
+  selector.value = 'wrf_rio';
+  assert.equal(ctx.bfNativeWindmapModel(), 'wrf_grib_coarse-archive');
+  forecastData.models = [fine, other];
+  assert.equal(ctx.bfNativeWindmapModel(), null);
+  selector.value = '';
+  assert.equal(ctx.bfNativeWindmapModel(), 'wrf_grib_fine-archive');
+  selector.value = 'gfs_global';
+  assert.equal(ctx.bfNativeWindmapModel(), null);
+  selector.value = 'upload_other';
+  assert.equal(ctx.bfNativeWindmapModel(), 'upload_other');
+});
+
 test('direction curves keep both sides of north without drawing a 358 degree turn', () => {
   const ctx = vm.createContext({MS_TO_KT: 1.94384});
   vm.runInContext(sourceFunction('forecast_workspace.js', 'forecastDetailTrace'), ctx);
