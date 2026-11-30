@@ -126,8 +126,10 @@ class LocationMonitoringService:
         forecast_coords = sorted({(lat, lon)} | {(s.lat, s.lon) for s in stations})
         candidates, _ = select_candidate_models(lat=lat, lon=lon, catalog=self.repo.models,
                                                 coverage_availability={}, missing_threshold=1.0)
+        settings = self.validation_service.settings
+        hours_ahead = settings.default_hours_ahead
         start = now.replace(minute=0, second=0, microsecond=0)
-        end = start + timedelta(hours=48)
+        end = start + timedelta(hours=hours_ahead)
         for model in candidates:
             try:
                 if model.model_id == "openwrf":
@@ -143,15 +145,32 @@ class LocationMonitoringService:
                 self.store.save_forecasts(rows)
             except Exception:
                 logger.warning("Future archive failed for %s at %s", model.model_id, location["id"], exc_info=True)
-        # All sources' older archived snapshots are loaded by validate_point and
-        # paired only when their actual availability predates the observation.
-        weight_hours = self.validation_service.settings.forecast_weight_hours
-        validation = self.validation_service.validate_point(lat, lon, weight_hours, radius, force_refresh=True,
-                                                            fetch_historical_forecasts=False)
-        winner = validation.get("winner_model_id")
-        bias = next((m.get("bias_ws") or 0.0 for m in validation.get("models", []) if m["model_id"] == winner), 0.0)
-        forecast = self.validation_service.forecast_point(lat, lon, winner or "", bias,
-                                                          validation.get("query_id"), 48, radius_km=radius)
+        # Fetch observations once for the visible Analysis and rolling forecast evidence.
+        evidence_end = datetime.now(UTC)
+        analysis_hours = settings.default_hours_back
+        weight_hours = settings.forecast_weight_hours
+        evidence_start = evidence_end.replace(minute=0, second=0, microsecond=0) - timedelta(
+            hours=max(analysis_hours, weight_hours),
+        )
+        observations, provenance = self.observation_broker.get_observations(
+            country, {station.station_id for station in stations}, evidence_start, evidence_end,
+        )
+        station_data = stations, observations, provenance
+        evidence = self.validation_service.validate_point(
+            lat, lon, weight_hours, radius, force_refresh=True, fetch_historical_forecasts=False,
+            station_data=station_data,
+        )
+        validation = evidence
+        if analysis_hours != weight_hours:
+            validation = self.validation_service.validate_point(
+                lat, lon, analysis_hours, radius, force_refresh=True, fetch_historical_forecasts=False,
+                station_data=station_data, archive_evidence=False,
+            )
+        winner = evidence.get("winner_model_id")
+        bias = next((m.get("bias_ws") or 0.0 for m in evidence.get("models", []) if m["model_id"] == winner), 0.0)
+        forecast = self.validation_service.forecast_point(
+            lat, lon, winner or "", bias, evidence.get("query_id"), hours_ahead, radius_km=radius,
+        )
         if not any(m.get("hours") for m in forecast.get("models", [])):
             raise RuntimeError("No forecast source returned usable hours")
         result = {"location": location, "status": "ready", "computed_at_utc": datetime.now(UTC).isoformat(),

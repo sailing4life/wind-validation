@@ -64,21 +64,29 @@ def test_monitoring_archives_pin_and_discovered_stations_before_validation_and_k
                               run_time_source="fetched_snapshot", fetched_at_utc=start) for lat, lon in coords]
     adapter = SimpleNamespace(fetch_forecast_with_extras=Mock(side_effect=fetch))
     def validate(*args, **kwargs):
-        assert args[2] == 6
-        store.events.append("validate")
+        hours = args[2]
+        store.events.append(f"validate-{hours}")
         assert kwargs["force_refresh"] is True
         assert kwargs["fetch_historical_forecasts"] is False
-        return {"query_id": "q", "winner_model_id": "test", "models": []}
+        assert kwargs["station_data"] == ([station], [], ["test"])
+        assert kwargs.get("archive_evidence", True) is (hours == 6)
+        return {"query_id": str(hours), "winner_model_id": "test", "models": []}
     validation = SimpleNamespace(settings=Settings(), validate_point=validate, forecast_point=Mock(return_value=envelope()["forecast"]))
+    observations = Mock(return_value=([], ["test"]))
     service = LocationMonitoringService(repo, SimpleNamespace(openmeteo=adapter),
-        SimpleNamespace(list_stations=lambda *_: [station]), validation, store)
+        SimpleNamespace(list_stations=lambda *_: [station], get_observations=observations), validation, store)
     assert service.snapshot(1)["status"] == "pending"
     assert service.refresh() == 1
-    assert store.events == ["archive", "validate"]
+    assert store.events == ["archive", "validate-6", "validate-12"]
+    observations.assert_called_once()
+    _, _, forecast_start, forecast_end = adapter.fetch_forecast_with_extras.call_args.args
+    assert forecast_end - forecast_start == timedelta(hours=24)
     assert {(r.lat, r.lon) for r in store.forecasts} == {(52.33, 5.07), (52.4, 5.1)}
     assert station in repo.stations
+    assert validation.forecast_point.call_args.args[-2:] == ("6", 24)
     assert validation.forecast_point.call_args.kwargs == {"radius_km": 30}
     good = service.snapshot(1)
+    assert good["validation"]["query_id"] == "12"
     validation.forecast_point.return_value = {"models": []}
     service.refresh()
     failed = service.snapshot(1)

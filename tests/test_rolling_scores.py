@@ -6,7 +6,7 @@ from unittest.mock import Mock
 from app.config import Settings
 from app.domain import ForecastValue, ModelDefinition, Observation, Station
 from app.repositories import InMemoryRepository
-from app.schemas import ValidatePointRequest
+from app.schemas import ForecastRequest, ValidatePointRequest
 from app.services import ValidationService
 
 
@@ -81,7 +81,8 @@ def test_rolling_evidence_moves_within_the_hour_after_short_cache_expires(monkey
     assert broker.get_observations.call_count == 2
 
 
-def test_default_analysis_and_forecast_windows_agree():
+def test_display_defaults_are_independent_of_the_six_hour_calibration_window():
     settings = Settings()
-    assert settings.default_hours_back == settings.forecast_weight_hours == settings.live_bias_hours == 6
-    assert ValidatePointRequest(lat=52, lon=5).hours_back == 6
+    assert settings.default_hours_back == ValidatePointRequest(lat=52, lon=5).hours_back == 12
+    assert settings.default_hours_ahead == ForecastRequest(lat=52, lon=5).hours_ahead == 24
+    assert settings.forecast_weight_hours == settings.live_bias_hours == 6

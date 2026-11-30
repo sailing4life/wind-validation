@@ -48,10 +48,15 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
+DEFAULT_ANALYSIS_HOURS = 12
+DEFAULT_FORECAST_HOURS = 24
+
+
 @dataclass(slots=True)
 class Settings:
     app_name: str = "Wind Validation"
-    default_hours_back: int = 6
+    default_hours_back: int = DEFAULT_ANALYSIS_HOURS
+    default_hours_ahead: int = DEFAULT_FORECAST_HOURS
     default_radius_km: float = 50.0
     max_radius_km: float = 150.0
     min_samples: int = 30

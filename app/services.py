@@ -17,7 +17,7 @@ from .openmeteo_client import get_openmeteo
 from .calibration import CalibrationSample, band_from_sigma, bias_drift, blend_hour, calibrate, circular_delta, scale_gust
 from .catalog import RIO_COMPARISON_IMPORTS, RIO_PUSH_MODEL_IDS, WRF_GFS_3KM_ID, select_candidate_models
 from .config import Settings
-from .domain import ForecastValue, Observation, ScoreRow
+from .domain import ForecastValue, Observation, ScoreRow, Station
 from .forecast_adapters import OpenMeteoForecastAdapter
 from .openwrf_adapter import OpenWrfAdapter as _OpenWrfAdapter, MODEL_ID as _OPENWRF_ID
 from .geo import haversine_km, in_bbox, is_rio_bay
@@ -430,8 +430,12 @@ class ValidationService:
             ))
         return samples
 
-    def validate_point(self, lat: float, lon: float, hours_back: int, radius_km: float, *,
-                       force_refresh: bool = False, fetch_historical_forecasts: bool = True) -> dict:
+    def validate_point(
+        self, lat: float, lon: float, hours_back: int, radius_km: float, *,
+        force_refresh: bool = False, fetch_historical_forecasts: bool = True,
+        station_data: tuple[list[Station], list[Observation], list[str]] | None = None,
+        archive_evidence: bool = True,
+    ) -> dict:
         now = datetime.now(timezone.utc)
         now_hour = now.replace(minute=0, second=0, microsecond=0)
         rolling = hours_back == self.settings.forecast_weight_hours
@@ -452,19 +456,19 @@ class ValidationService:
 
         query_id = str(uuid4())
         country = self.repo.point_country(lat, lon)
-        stations = self.broker.list_stations(country, lat, lon, radius_km)
+        if station_data is None:
+            stations = self.broker.list_stations(country, lat, lon, radius_km)
+            observations, provenance = self.broker.get_observations(
+                country, {station.station_id for station in stations}, window_start, window_end,
+            )
+        else:
+            stations, observations, provenance = station_data
         buoy_distances = [haversine_km(lat, lon, s.lat, s.lon) for s in stations if s.station_type == "buoy"]
         nearest_buoy_km = min(buoy_distances) if buoy_distances else None
-        station_ids = {s.station_id for s in stations}
-        # Fixed forecast evidence includes subhour observations received during
-        # this refresh. Chart axes remain hourly, but live bias must not wait
-        # for the next clock hour before seeing a new ten-minute measurement.
-        observation_end = window_end
-        observations, provenance = self.broker.get_observations(country, station_ids, window_start, observation_end)
-        # Some providers return broader cached batches. Enforce the exact rolling
-        # boundary here so neither scoring nor calibration can include older data.
-        observations = [obs for obs in observations if window_start < obs.time_utc <= observation_end]
-        if self.store:
+        # Providers and the collector can supply a wider batch. Enforce each
+        # window before scoring, including subhour observations for live bias.
+        observations = [obs for obs in observations if window_start < obs.time_utc <= window_end]
+        if self.store and archive_evidence:
             self.store.save_observations(observations)
 
         candidates, excluded_reasons = select_candidate_models(
@@ -476,7 +480,7 @@ class ValidationService:
         )
 
         forecast_start = window_start.replace(minute=0, second=0, microsecond=0)
-        forecast_end = (observation_end + timedelta(minutes=30)).replace(minute=0, second=0, microsecond=0)
+        forecast_end = (window_end + timedelta(minutes=30)).replace(minute=0, second=0, microsecond=0)
 
         # Fast forecast index: (model_id, valid_time) → list[ForecastValue]
         fc_index: dict[tuple[str, datetime], list] = defaultdict(list)
@@ -553,9 +557,10 @@ class ValidationService:
             return nearest_forecast(fc_index.get((model_id, t), []), slat, slon, not_after)
 
         stations_by_id = {s.station_id: s for s in stations if haversine_km(lat, lon, s.lat, s.lon) <= radius_km}
-        pair_rows = build_pair_rows(observations, stations_by_id, fc_index)
-        if self.store and pair_rows:
-            self.store.save_forecast_observation_pairs(pair_rows)
+        if self.store and archive_evidence:
+            pair_rows = build_pair_rows(observations, stations_by_id, fc_index)
+            if pair_rows:
+                self.store.save_forecast_observation_pairs(pair_rows)
 
         rows: list[ScoreRow] = []
         calibration_samples: dict[str, list[CalibrationSample]] = defaultdict(list)

@@ -92,7 +92,10 @@ def test_real_validation_uses_earlier_collected_forecasts_in_next_monitoring_cyc
     assert initial["validation"]["models"][0]["n_samples"] == 0
     assert store.pairs == []  # A fresh historical download is never earlier evidence.
     assert any(r.valid_time_utc.hour == 11 for r in store.forecasts)
-    ForecastResponse.model_validate(initial["forecast"]).model_dump_json()
+    assert ForecastResponse.model_validate(initial["forecast"]).hours_ahead == 24
+    assert datetime.fromisoformat(initial["validation"]["window_end_utc"]) - datetime.fromisoformat(
+        initial["validation"]["window_start_utc"],
+    ) == timedelta(hours=12)
 
     Clock.current += timedelta(hours=3)
     next_snapshot = monitoring.refresh_location(1)
