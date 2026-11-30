@@ -79,9 +79,18 @@ function bfNativeWindmapModel() {
   const active = bfGetActiveModel();
   if (!bfRegionIsRio() || active?.startsWith('upload_')) return active || 'harmonie_nl';
   const override = document.getElementById('bfModelOverride')?.value;
-  if (override && override !== 'wrf_rio') return null;
-  const wrf = forecastData?.models?.find(model => model.model_id === 'wrf_rio');
-  return wrf?.native_grib_id ? `wrf_grib_${wrf.native_grib_id}` : null;
+  const nativeModels = forecastData?.models?.filter(model => model.native_grib_id) || [];
+  const wrf = override
+    ? nativeModels.find(model => model.model_id === override)
+    : nativeModels.find(model => model.model_id === 'wrf_rio') ||
+      nativeModels.find(model => model.model_id === 'wrf_333m');
+  return wrf ? `wrf_grib_${wrf.native_grib_id}` : null;
+}
+
+function bfModelLabel(model) {
+  return ['wrf_rio', 'wrf_333m'].includes(model.model_id)
+    ? model.provider || model.model_id
+    : model.model_id;
 }
 
 function bfGetActiveBias() {
@@ -120,7 +129,7 @@ function bfPopulateModelOverride() {
   (forecastData.models || []).forEach(m => {
     const opt = document.createElement('option');
     opt.value = m.model_id;
-    opt.textContent = m.model_id + (m.model_id === _winnerModelId ? ' ★' : '');
+    opt.textContent = bfModelLabel(m) + (m.model_id === _winnerModelId ? ' ★' : '');
     sel.appendChild(opt);
   });
   // Re-add any uploaded GRIB options (not part of forecastData.models)
@@ -154,7 +163,7 @@ function bfPopulateModelOverride() {
     dot.className = 'bf-model-dot';
     dot.style.background = modelColor(m.model_id);
     const name = document.createElement('span');
-    name.textContent = m.model_id;
+    name.textContent = bfModelLabel(m);
     label.append(cb, dot, name);
     checksDiv.appendChild(label);
   });

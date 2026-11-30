@@ -23,7 +23,7 @@ NOW = datetime(2026, 12, 7, 15, tzinfo=UTC)
 def test_global_rio_models_preserve_european_choices():
     catalog = default_model_catalog()
     for lat, lon, expected in (
-        (*RIO, {"gfs_global", "icon_global", "wrf_rio", "wrf_3km", "fuxicfd_rio", "ecmwf_global"}),
+        (*RIO, {"gfs_global", "icon_global", "wrf_rio", "wrf_333m", "wrf_3km", "fuxicfd_rio", "ecmwf_global"}),
         (52.0, 5.0, None),
     ):
         models, _ = select_candidate_models(
@@ -34,7 +34,7 @@ def test_global_rio_models_preserve_european_choices():
             assert selected == expected
         else:
             assert {"harmonie_nl", "ecmwf_global"} <= selected
-            assert not {"gfs_global", "icon_global", "wrf_rio", "wrf_3km", "fuxicfd_rio"} & selected
+            assert not {"gfs_global", "icon_global", "wrf_rio", "wrf_333m", "wrf_3km", "fuxicfd_rio"} & selected
 
     adapter = OpenMeteoForecastAdapter(Settings())
     assert adapter.model_param_map["gfs_global"] == "gfs_global"
@@ -117,6 +117,7 @@ def test_rio_airport_pairs_correct_the_forecast_without_blending_experimental_ru
     ])
     archive = [
         ForecastValue("wrf_rio", run, valid, *RIO, 0, -30, fetched_at_utc=run),
+        ForecastValue("wrf_333m", run, valid, *RIO, 0, -35, fetched_at_utc=run),
         ForecastValue("fuxicfd_rio", run, valid, RIO[0] + .02, RIO[1], 0, -40, fetched_at_utc=run),
     ]
     store = SimpleNamespace(
@@ -140,7 +141,10 @@ def test_rio_airport_pairs_correct_the_forecast_without_blending_experimental_ru
     assert 4 < early.ws_ms < late.ws_ms < 6
     assert 0 < late.wd_deg < early.wd_deg < 20
     models = {model.model_id: model for model in response.models}
-    assert set(models) == {"ecmwf_global", "icon_global", "wrf_rio"}
+    assert set(models) == {"ecmwf_global", "icon_global", "wrf_rio", "wrf_333m"}
+    assert set(response.calibration["weights"]).isdisjoint({"wrf_rio", "wrf_333m"})
+    assert models["wrf_333m"].comparison_only
+    assert models["wrf_333m"].hours[0].ws_ms == 35
     assert models["ecmwf_global"].hours[0].ws_ms == 6
     assert models["ecmwf_global"].hours[0].corrected_ws_ms == pytest.approx(early.ws_ms)
     assert models["wrf_rio"].comparison_only

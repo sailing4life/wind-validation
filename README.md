@@ -234,11 +234,13 @@ Coastal stations carry separate timestamps for each type of measurement.
 
 In Briefing for Rio, **Report options → Upload WRF GRIB** archives the original
 WRF GRIB2 on the service volume. The file must contain earth-relative 10 m
-wind on a regular latitude/longitude grid. Forecast and Analysis sample the
-grid at the pin and observation stations. Briefing uses the archived grid for
-wind maps when the model selection is Auto or WRF. The WRF trace retains its
-native valid times, including half-hour steps. Ensemble mean and sample sigma
-are calculated on full UTC hours with at least two operational models.
+wind on a regular latitude/longitude grid. The upload detects the 333 m grid
+from its spacing and returns `wrf_333m`. The 1 km ID is `wrf_rio`. Forecast
+and Analysis show the two resolutions separately at the pin and observation
+stations. Briefing uses the archived grid matching the selected WRF model.
+Both WRF traces retain their native valid times, including half-hour steps.
+Ensemble mean and sample sigma are calculated on full UTC hours with at least
+two operational models.
 
 Automated WRF runs can send the same original file as multipart form data:
 

@@ -20,8 +20,8 @@ STATION = Station(
 )
 
 
-def point(init, valid, speed, *, coords=PIN, received=None):
-    return ForecastValue("wrf_rio", init, valid, *coords, 0, -speed, fetched_at_utc=received or init)
+def point(init, valid, speed, *, coords=PIN, received=None, model_id="wrf_rio"):
+    return ForecastValue(model_id, init, valid, *coords, 0, -speed, fetched_at_utc=received or init)
 
 
 @pytest.fixture
@@ -53,7 +53,9 @@ def test_forecast_prefers_latest_covering_native_run_at_half_hour_resolution(arc
     service, store, root = archive_service
     run = NOW - timedelta(hours=3)
     half_hour = NOW + timedelta(minutes=30)
-    list_runs = Mock(return_value=[{"run_id": name} for name in ["future", "outside", "covering", "older"]])
+    list_runs = Mock(return_value=[
+        {"run_id": name, "model_id": "wrf_rio"} for name in ["future", "outside", "covering", "older"]
+    ])
     sample_run = Mock(side_effect=[
         [point(half_hour, half_hour, 20)], [], [point(run, NOW, 4), point(run, half_hour, 5)],
     ])
@@ -74,7 +76,9 @@ def test_forecast_prefers_latest_covering_native_run_at_half_hour_resolution(arc
 
 def test_forecast_uses_legacy_points_when_native_archive_is_unavailable(archive_service, monkeypatch):
     service, store, _ = archive_service
-    monkeypatch.setattr("app.wrf_archive.list_wrf_gribs", Mock(return_value=[{"run_id": "lost"}]))
+    monkeypatch.setattr(
+        "app.wrf_archive.list_wrf_gribs", Mock(return_value=[{"run_id": "lost", "model_id": "wrf_rio"}]),
+    )
     monkeypatch.setattr("app.wrf_archive.sample_wrf_grib", Mock(side_effect=OSError("unavailable")))
 
     response = ForecastResponse.model_validate(service.forecast_point(*PIN, "", 0, None, 24))
@@ -107,4 +111,65 @@ def test_validation_collocates_native_samples_without_hindsight(archive_service,
     assert paired["run_time_utc"] == run
     assert paired["model_v"] == -4
     assert result["winner_model_id"] is None  # WRF remains a comparison-only model
+    store.save_forecasts.assert_not_called()
+
+
+
+def test_native_wrf_resolutions_keep_separate_forecast_and_analysis(archive_service, monkeypatch):
+    service, store, _ = archive_service
+    setup = {"wrf_rio": ("coarse", 4), "wrf_333m": ("fine", 7)}
+    service.repo.models = [model for model in default_model_catalog() if model.model_id in setup]
+    init = NOW - timedelta(hours=6)
+    past = NOW - timedelta(hours=1)
+    half_hour = NOW + timedelta(minutes=30)
+    station_coords = (STATION.lat, STATION.lon)
+    runs = [
+        {"run_id": run_id, "model_id": model_id} for model_id, (run_id, _) in reversed(setup.items())
+    ]
+    rows = {
+        run_id: [
+            point(init, when, ws, coords=coords, model_id=model_id)
+            for when in (past, NOW, half_hour)
+            for coords in (PIN, station_coords)
+        ]
+        for model_id, (run_id, ws) in setup.items()
+    }
+
+    def sample(root, run_id, coords, start, end):
+        return [
+            row for row in rows[run_id]
+            if (row.lat, row.lon) in coords and start <= row.valid_time_utc <= end
+        ]
+
+    monkeypatch.setattr("app.wrf_archive.list_wrf_gribs", Mock(return_value=runs))
+    monkeypatch.setattr("app.wrf_archive.sample_wrf_grib", sample)
+    monkeypatch.setattr(
+        "app.wrf_archive.sample_wrf_gribs",
+        lambda root, coords, start, end: [
+            row for run_id in rows for row in sample(root, run_id, coords, start, end)
+        ],
+    )
+
+    observed = Observation(STATION.station_id, STATION.source, past, 5, 0)
+    validation = service.validate_point(
+        *PIN, 6, 50, fetch_historical_forecasts=False, station_data=([STATION], [observed], [STATION.source]),
+    )
+    response = ForecastResponse.model_validate(
+        service.forecast_point(*PIN, "", 0, validation["query_id"], 24)
+    )
+
+    forecast_models = {model.model_id: model for model in response.models}
+    analyses = {series["model_id"]: series["points"] for series in validation["time_series"]}
+    assert set(forecast_models) == set(analyses) == set(setup)
+    assert set(response.calibration["weights"]).isdisjoint(setup)
+    for model_id, (run_id, ws) in setup.items():
+        forecast = forecast_models[model_id]
+        assert forecast.comparison_only
+        assert forecast.native_grib_id == run_id
+        assert forecast.run_time_utc == init
+        assert [(hour.time_utc, hour.ws_ms) for hour in forecast.hours] == [(NOW, ws), (half_hour, ws)]
+        analysis = next(item for item in analyses[model_id] if item["time_utc"] == past)
+        assert analysis["model_ws_ms"] == analysis["model_ws_ms_obs"] == ws
+        assert analysis["model_run_time_utc"] == analysis["model_run_time_utc_obs"] == init
+    assert validation["winner_model_id"] is None
     store.save_forecasts.assert_not_called()
