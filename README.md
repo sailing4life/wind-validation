@@ -239,7 +239,36 @@ wind maps when the model selection is Auto or WRF. The WRF trace retains its
 native valid times, including half-hour steps. Ensemble mean and sample sigma
 are calculated on full UTC hours with at least two operational models.
 
-Automated WRF runs can send the same original file as multipart form data:
+### Upload from the WRF Mac
+
+Run `scripts/wrf_to_wind_validation.py` with the Mac's Python 3. To save the
+existing Railway `INGEST_TOKEN` for future runs, run this once in Terminal
+and enter the token at the macOS prompt.
+
+```bash
+/usr/bin/security add-generic-password -a "$(id -un)" -s wind-validation-ingest -U -w
+```
+
+The uploader also accepts the token from the `INGEST_TOKEN` environment
+variable or a hidden Terminal prompt. It uploads the most recent completed
+run reported by `~/WRF-Rio/status.json` when invoked without a GRIB path.
+
+```bash
+python3 scripts/wrf_to_wind_validation.py upload
+python3 scripts/wrf_to_wind_validation.py upload /path/to/rio_gloria_10m.grib2
+```
+
+Use `run` in place of the usual WRF command to upload as soon as WRF has
+finished and validated the 1 km export. Pass the same options as the existing
+runner. The wrapper uses `~/WRF-Rio` by default and keeps the usual run output
+locations. A failed upload can be retried with `upload` and the GRIB path.
+
+```bash
+python3 scripts/wrf_to_wind_validation.py run --source gfs --hours 18 --gfs-clouds
+```
+
+Other clients can send the original file as multipart form data to the
+same endpoint:
 
 ```bash
 curl --fail-with-body -H "X-Ingest-Token: $INGEST_TOKEN" \
