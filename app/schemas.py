@@ -3,6 +3,8 @@ from __future__ import annotations
 from datetime import date, datetime
 from pydantic import BaseModel, Field, model_validator
 
+from .config import DEFAULT_ANALYSIS_HOURS, DEFAULT_FORECAST_HOURS
+
 
 class SaveLocationRequest(BaseModel):
     name: str = Field(min_length=1, max_length=120)
@@ -33,7 +35,7 @@ class LocationMonitoringRequest(BaseModel):
 class ValidatePointRequest(BaseModel):
     lat: float = Field(ge=-90.0, le=90.0)
     lon: float = Field(ge=-180.0, le=180.0)
-    hours_back: int = Field(default=6, ge=1, le=168)
+    hours_back: int = Field(default=DEFAULT_ANALYSIS_HOURS, ge=1, le=168)
     radius_km: float = Field(default=50.0, gt=0.0, le=150.0)
 
 
@@ -176,7 +178,7 @@ class ForecastRequest(BaseModel):
     winner_model_id: str = ""
     bias_ws_ms: float = 0.0
     query_id: str | None = None
-    hours_ahead: int = Field(default=48, ge=6, le=168)
+    hours_ahead: int = Field(default=DEFAULT_FORECAST_HOURS, ge=6, le=168)
     radius_km: float = Field(default=50.0, gt=0.0, le=150.0)
 
 

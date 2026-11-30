@@ -181,6 +181,11 @@ document.getElementById('fcMastHeight')?.addEventListener('input', () => {
 });
 
 // â”€â”€ API call â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+function forecastHoursAhead() {
+  const input = document.getElementById('fcHoursAhead');
+  return parseInt(input?.value, 10) || parseInt(input?.defaultValue, 10) || 24;
+}
+
 async function loadForecast() {
   const requestId = ++_forecastRequest;
   const pos = currentLatLon();
@@ -191,7 +196,7 @@ async function loadForecast() {
     return;
   }
 
-  const hoursAhead = parseInt(document.getElementById('fcHoursAhead').value, 10) || 48;
+  const hoursAhead = forecastHoursAhead();
   beginManualForecast();
   status.textContent = 'Loading...';
   document.getElementById('fcRunBtn').disabled = true;
@@ -788,7 +793,7 @@ async function loadEnsemble() {
   if (badge) badge.style.display = 'none';
   if (row) row.style.display = '';
 
-  const hoursAhead = parseInt(document.getElementById('fcHoursAhead').value, 10) || 120;
+  const hoursAhead = forecastHoursAhead();
 
   try {
     const resp = await fetch(
@@ -950,7 +955,7 @@ async function loadGradientWind() {
   panel.style.display = '';
   if (statusEl) statusEl.textContent = 'Loading…';
 
-  const hoursAhead = parseInt(document.getElementById('fcHoursAhead').value, 10) || 48;
+  const hoursAhead = forecastHoursAhead();
 
   try {
     const resp = await fetch(
@@ -1119,7 +1124,6 @@ function renderPreparedForecast(data, validation = null, comparison = null) {
   forecastData = data;
   if (typeof bfClearArchivedRange === 'function') bfClearArchivedRange();
   globalThis.renderRioForecast?.(data);
-  if (selectedLocationRecord?.monitoring_enabled && data.hours_ahead) document.getElementById('fcHoursAhead').value = data.hours_ahead;
   _forecastValidation = validation; _forecastComparison = comparison;
   _winnerModelId = data.winner_model_id || validation?.winner_model_id || '';
   globalThis.overviewMap?.renderForecast(data, validation);

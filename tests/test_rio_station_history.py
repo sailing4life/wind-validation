@@ -64,11 +64,11 @@ def test_rio_monitoring_collects_forecasts_at_airport_and_coastal_stations(monke
     store = SimpleNamespace(save_forecasts=Mock(), read_location_snapshot=Mock(return_value=None),
                             save_location_snapshot=Mock())
     validation = SimpleNamespace(
-        settings=SimpleNamespace(forecast_weight_hours=6), validate_point=Mock(return_value={}),
+        settings=Settings(), validate_point=Mock(return_value={}),
         forecast_point=Mock(return_value={"models": [{"hours": [{"time_utc": "2026-11-29T10:00:00Z"}]}]}),
     )
     observation_broker = ObservationBroker(repo, Settings(live_observations_enabled=True))
-    metar = SimpleNamespace(list_stations=Mock(return_value=[airport]))
+    metar = SimpleNamespace(list_stations=Mock(return_value=[airport]), get_obs=Mock(return_value=[]))
     monkeypatch.setattr(observation_broker, "_source_order", lambda country: [metar])
     service = LocationMonitoringService(repo, SimpleNamespace(openmeteo=source), observation_broker, validation, store)
     location = {"id": 1, "lat": -22.9276, "lon": -43.1648, "radius_km": 30}

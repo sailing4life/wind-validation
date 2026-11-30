@@ -17,7 +17,7 @@ function setup() {
   const elements = new Map();
   const element = id => {
     if (!elements.has(id)) elements.set(id, {
-      value: '', textContent: '', disabled: false,
+      value: '', textContent: '', disabled: false, style: {},
       classList: {contains: () => false, remove() {}, add() {}, toggle() {}},
     });
     return elements.get(id);
@@ -43,6 +43,7 @@ function setup() {
   for (const name of ['beginManualForecast', 'showSavedForecast', 'loadLocationSnapshot']) {
     vm.runInContext(handler('app.js', name), context);
   }
+  vm.runInContext(handler('forecast.js', 'forecastHoursAhead'), context);
   vm.runInContext(handler('forecast.js', 'loadForecast'), context);
   vm.runInContext(handler('forecast.js', 'fcArchiveNote'), context);
   return {context, calls, rendered, element};
@@ -64,6 +65,18 @@ test('followed and free locations both request the chosen forecast horizon', asy
     await context.loadLocationSnapshot();
     assert.equal(calls.length, 1, 'polling must not replace a manual forecast');
   }
+});
+
+test('default inputs are twelve hours of Analysis and 24 of Forecast', async () => {
+  const {context, calls, element} = setup();
+  const html = readFileSync(path.join(__dirname, '../app/static/index.html'), 'utf8');
+  assert.match(html, /id="hoursBack"[^>]+value="12"/);
+  const defaultHours = html.match(/id="fcHoursAhead"[^>]+value="(\d+)"/)[1];
+  assert.equal(defaultHours, '24');
+  element('fcHoursAhead').defaultValue = defaultHours;
+  element('fcHoursAhead').value = '';
+  await context.loadForecast();
+  assert.equal(JSON.parse(calls[0].options.body).hours_ahead, 24);
 });
 
 test('an in-flight saved result cannot overwrite a manual forecast', async () => {
@@ -93,6 +106,27 @@ test('returning to saved forecasts cancels an in-flight manual result', async ()
   await pending;
   assert.deepEqual(rendered, [saved]);
   assert.equal(context.preserveManualForecast, false);
+});
+
+test('a persisted 48-hour snapshot preserves the default and any entered horizon', async () => {
+  const {context, element} = setup();
+  Object.assign(context, {
+    forecastComparisonSeries: () => [],
+    renderOverviewForecast() {}, renderForecastChanges() {}, renderModelToggles() {},
+    renderAllCharts() {}, resizeForecastCharts() {},
+  });
+  vm.runInContext(handler('forecast.js', 'renderPreparedForecast'), context);
+  for (const hours of ['24', '36']) {
+    element('fcHoursAhead').value = hours;
+    context.snapshotComputedAt = null;
+    context.fetch = async () => ({ok: true, json: async () => ({
+      forecast: {models: [], hours_ahead: 48, calibration: {status: 'insufficient_history'}},
+      validation: {}, computed_at_utc: new Date().toISOString(), status: 'ready',
+    })});
+    await context.loadLocationSnapshot();
+    assert.equal(element('fcHoursAhead').value, hours);
+    assert.equal(element('fcStatus').textContent, '48h saved forecast');
+  }
 });
 
 test('saved forecast age respects the configured collection interval', async () => {

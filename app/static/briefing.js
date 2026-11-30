@@ -1,7 +1,7 @@
 ﻿/* briefing.js  -  Weather Briefing tab
  * Reuses forecastData + helpers from forecast.js:
  *   MS_TO_KT, FC_COLORS, modelColor, computeEnsembleStats, windSpeedColor,
- *   LIGHT_LAYOUT, LIGHT_XAXIS, LIGHT_YAXIS, currentLatLon,
+ *   LIGHT_LAYOUT, LIGHT_XAXIS, LIGHT_YAXIS, currentLatLon, forecastHoursAhead,
  *   _winnerModelId, _biasWsMs, _selectedModels, _correctedOnly
  */
 
@@ -418,7 +418,7 @@ let _bfCurrentData = null;
 function bfCurrentQuery() {
   const pos = currentLatLon();
   if (!pos) return '';
-  const hours = Math.min(120, Number(document.getElementById('fcHoursAhead')?.value) || 48);
+  const hours = Math.min(120, forecastHoursAhead());
   const params = new URLSearchParams({lat: pos.lat, lon: pos.lon, hours});
   if (bfRegionIsRio()) {
     const { startTime, endTime } = bfGetRangeTimes();
@@ -615,7 +615,7 @@ let _bfExtras = null;   // { lat, lon, hours, data }
 async function bfFetchExtras() {
   const pos = currentLatLon();
   if (!pos) return null;
-  const hours = parseInt(document.getElementById('fcHoursAhead')?.value || '48', 10);
+  const hours = forecastHoursAhead();
   if (_bfExtras && _bfExtras.lat === pos.lat && _bfExtras.lon === pos.lon && _bfExtras.hours === hours) {
     return _bfExtras.data;
   }
@@ -881,7 +881,7 @@ let _bfGradient = null;   // { lat, lon, hours, data }
 async function bfFetchGradient() {
   const pos = currentLatLon();
   if (!pos) return null;
-  const hours = parseInt(document.getElementById('fcHoursAhead')?.value || '48', 10);
+  const hours = forecastHoursAhead();
   if (_bfGradient && _bfGradient.lat === pos.lat && _bfGradient.lon === pos.lon && _bfGradient.hours === hours) {
     return _bfGradient.data;
   }
@@ -1869,7 +1869,7 @@ document.getElementById('bfWindmapBtn')?.addEventListener('click', async () => {
   if (!pos) { alert('No location set — run a forecast first.'); return; }
 
   const { startTime, endTime } = bfGetRangeTimes();
-  const hoursDefault = parseInt(document.getElementById('fcHoursAhead')?.value || '48', 10);
+  const hoursDefault = forecastHoursAhead();
   // Always request the full default window so the GRIB has enough frames;
   // let start_iso / end_iso do the filtering on the server side.
   const hours = hoursDefault;
@@ -1943,7 +1943,7 @@ async function bfFetchAndRenderWindmaps() {
   if (!pos) { panel.style.display = 'none'; return; }
 
   const { startTime, endTime } = bfGetRangeTimes();
-  const hoursDefault = parseInt(document.getElementById('fcHoursAhead')?.value || '48', 10);
+  const hoursDefault = forecastHoursAhead();
   const hours = hoursDefault;
   const now = new Date();
   // Only filter by start when it's in the future — GRIB starts near “now”
@@ -2096,7 +2096,7 @@ function bfBuildPayload() {
     range_end_utc: endTime ? bfParseUtc(endTime).toISOString() : null,
     winner_model_id: _winnerModelId,
     bias_ws_ms: _biasWsMs,
-    hours_ahead: parseInt(document.getElementById('fcHoursAhead')?.value || '48', 10),
+    hours_ahead: forecastHoursAhead(),
     range_start: document.getElementById('bfRangeStart')?.value ?? '0',
     range_end:   document.getElementById('bfRangeEnd')?.value ?? '',
     title:    document.getElementById('bfTitle')?.value ?? '',

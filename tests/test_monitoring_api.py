@@ -97,6 +97,7 @@ def test_free_point_forecast_accepts_no_validation_id_and_preserves_bias_metadat
     response = TestClient(main.app).post("/api/forecast", json={"lat": 52, "lon": 5, "radius_km": 30})
     assert response.status_code == 200
     assert seen["radius_km"] == 30
+    assert seen["hours_ahead"] == 24
     assert seen["query_id"] is None
     assert seen["winner_model_id"] == ""
     assert response.json()["models"][0]["hours"][0]["calibration_bias_source"] == "recent_3h"

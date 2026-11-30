@@ -264,7 +264,10 @@ async function loadLocationSnapshot() {
     freshness.textContent = date ? `${status} · every ${cadence} · saved ${fcAge(date)} · ${fcLocalTime(date)}` : `${status} · every ${cadence} · the first forecast is not ready yet. Use Load Forecast to run it now.`;
     freshness.textContent += fcArchiveNote(snapshot.forecast);
     freshness.classList.toggle('is-stale', !!stale || !!snapshot.last_error || snapshot.status === 'error');
-    document.getElementById('fcStatus').textContent = date ? `${snapshot.forecast?.hours_ahead || 48}h saved forecast` : 'Waiting for background collection.';
+    const savedHours = snapshot.forecast?.hours_ahead;
+    document.getElementById('fcStatus').textContent = date
+      ? (savedHours ? `${savedHours}h saved forecast` : 'Saved forecast')
+      : 'Waiting for background collection.';
   } catch (err) {
     if (requestId !== snapshotRequest) return;
     freshness.textContent = `${err.message}.${retained ? ` Showing the forecast saved ${fcAge(snapshotComputedAt)}.` : ' Try refresh again shortly.'}`;
