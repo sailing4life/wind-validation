@@ -46,11 +46,22 @@ const LIGHT_YAXIS = (title) => ({ title, gridcolor: '#e2e8f0', tickfont: { color
 // â”€â”€ Model color palette â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 const FC_COLORS = ['#2563eb', '#16a34a', '#dc2626', '#d97706', '#7c3aed', '#0891b2', '#be185d'];
 
+function forecastComparisonSeries() {
+  const imported = forecastData?.imported_comparisons || [];
+  const importedIds = new Set(imported.map(model => model.model_id));
+  return [...(forecastData?.models || []).filter(model => !importedIds.has(model.model_id)), ...imported];
+}
+
+function comparisonSeriesLabel(series) {
+  if (!series.comparison_only) return series.model_id;
+  return `${series.provider || series.model_id} · ${series.retrospective ? 'Retrospective' : 'Comparison'}`;
+}
+
 // ── Best-series selection: blended consensus when available, else winner ─────
 function bestSeries() {
   if (!forecastData) return null;
   if (forecastData.blend?.hours?.length) return forecastData.blend;
-  const models = forecastData.models || [];
+  const models = (forecastData.models || []).filter(model => !model.comparison_only);
   return models.find(m => m.model_id === _winnerModelId) || models[0] || null;
 }
 
@@ -137,7 +148,7 @@ function renderOverviewForecast() {
 
 function modelColor(modelId) {
   if (!forecastData) return '#94a3b8';
-  const idx = forecastData.models.findIndex(m => m.model_id === modelId);
+  const idx = forecastComparisonSeries().findIndex(m => m.model_id === modelId);
   return idx >= 0 ? FC_COLORS[idx % FC_COLORS.length] : '#94a3b8';
 }
 
@@ -223,8 +234,8 @@ function renderModelToggles() {
   container.innerHTML = '';
   if (!forecastData) return;
 
-  forecastData.models.forEach((series, idx) => {
-    const color = FC_COLORS[idx % FC_COLORS.length];
+  forecastComparisonSeries().forEach(series => {
+    const color = modelColor(series.model_id);
     const isActive = _selectedModels.has(series.model_id);
     const isWinner = series.model_id === (forecastData.winner_model_id || '');
 
@@ -233,8 +244,9 @@ function renderModelToggles() {
     btn.style.setProperty('--mt-color', color);
     const winnerTag = isWinner ? ' *' : '';
     btn.innerHTML = '<span class="mt-dot"></span>';
-    btn.append(document.createTextNode(series.model_id + winnerTag));
-    btn.title = isWinner ? 'Winner model from validation' : '';
+    btn.append(document.createTextNode(comparisonSeriesLabel(series) + winnerTag));
+    btn.title = series.retrospective ? 'Includes values from before verified availability'
+      : isWinner ? 'Winner model from validation' : '';
 
     btn.addEventListener('click', () => {
       if (_selectedModels.has(series.model_id)) {
@@ -441,8 +453,8 @@ function renderEnsembleChart() {
   const chartDiv = document.getElementById('fcEnsembleChart');
   if (!row || !chartDiv) return;
 
-  const { winner_model_id, models } = forecastData;
-  const selected = models.filter(m => _selectedModels.has(m.model_id));
+  const { winner_model_id } = forecastData;
+  const selected = forecastComparisonSeries().filter(m => _selectedModels.has(m.model_id));
   if (selected.length === 0) { row.style.display = 'none'; return; }
   row.style.display = '';
 
@@ -456,17 +468,18 @@ function renderEnsembleChart() {
     const ws_kt = series.hours.map(h => h.ws_ms != null ? +(h.ws_ms * MS_TO_KT).toFixed(1) : null);
     traces.push({
       x: times, y: ws_kt,
-      name: series.model_id,
+      name: comparisonSeriesLabel(series),
       type: 'scatter', mode: 'lines+markers',
-      line: { color, width: isWinner ? 2 : 1.5 },
+      line: { color, width: isWinner ? 2 : 1.5, dash: series.comparison_only ? 'dash' : 'solid' },
       marker: { color, size: isWinner ? 5 : 4 },
       opacity: 0.85,
     });
   });
 
   // Ensemble mean + +/-1 sigma band
-  if (selected.length > 1) {
-    const stats = computeEnsembleStats(selected);
+  const operational = selected.filter(series => !series.comparison_only);
+  if (operational.length > 1) {
+    const stats = computeEnsembleStats(operational);
     const upper = stats.means.map((m, i) => +(m + stats.stds[i]).toFixed(2));
     const lower = stats.means.map((m, i) => +(m - stats.stds[i]).toFixed(2));
 
@@ -523,9 +536,9 @@ function renderEnsembleDirChart(selected, winner_model_id) {
     const wd = series.hours.map(h => h.wd_deg != null ? +h.wd_deg.toFixed(0) : null);
     traces.push({
       x: times, y: wd,
-      name: series.model_id,
+      name: comparisonSeriesLabel(series),
       type: 'scatter', mode: 'lines+markers',
-      line: { color, width: isWinner ? 2 : 1.5 },
+      line: { color, width: isWinner ? 2 : 1.5, dash: series.comparison_only ? 'dash' : 'solid' },
       marker: { color, size: isWinner ? 5 : 4 },
       opacity: 0.85,
       showlegend: false,
@@ -1114,7 +1127,7 @@ function renderPreparedForecast(data, validation = null, comparison = null) {
   _validationQueryId = validation?.query_id || '';
   _biasWsMs = data.bias_ws_ms || 0;
   _ensembleData = null; _gradientData = null;
-  _selectedModels = new Set((data.models || []).map(m => m.model_id));
+  _selectedModels = new Set(forecastComparisonSeries().map(m => m.model_id));
   const cal = data.calibration || {};
   document.getElementById('fcStatus').textContent = cal.status === 'insufficient_history'
     ? 'Limited local history · raw forecast where correction is unavailable.' : `Correction: ${fcBiasSource(cal)} · model weights: ${cal.model_weight_window_hours || 6}h`;

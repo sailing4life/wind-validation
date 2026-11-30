@@ -45,6 +45,7 @@ class ForecastPushPoint(BaseModel):
     v10: float
     gust_ms: float | None = None
     temp_c: float | None = None
+    pressure_msl_hpa: float | None = None
 
 
 class ForecastPushRequest(BaseModel):
@@ -114,6 +115,9 @@ class TimeSeriesPointDTO(BaseModel):
 class ModelTimeSeriesDTO(BaseModel):
     model_id: str
     points: list[TimeSeriesPointDTO]
+    provider: str | None = None
+    comparison_only: bool = False
+    retrospective: bool = False
 
 
 class ModelMetricDTO(BaseModel):
@@ -208,6 +212,7 @@ class ForecastModelSeries(BaseModel):
     model_id: str
     provider: str | None = None
     comparison_only: bool = False
+    retrospective: bool = False
     run_time_utc: datetime | None = None
     fetched_at_utc: datetime | None = None
     hours: list[ForecastHour]
@@ -250,6 +255,7 @@ class ForecastResponse(BaseModel):
     bias_ws_ms: float
     hours_ahead: int
     models: list[ForecastModelSeries]
+    imported_comparisons: list[ForecastModelSeries] = Field(default_factory=list)
     archive_fallbacks: list[ForecastArchiveFallbackDTO] = Field(default_factory=list)
     # Consensus of the top validated models; kept out of `models` so model
     # toggles and ensemble logic keep operating on real sources only.

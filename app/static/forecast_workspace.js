@@ -21,9 +21,10 @@ function selectForecastView(name) {
 }
 
 function renderForecastWorkspace() {
-  const ready = !!forecastData?.models?.some(model => model.hours?.length);
-  document.getElementById('fcChartsEmpty').hidden = ready;
   const view = document.getElementById('fcChartView').value;
+  const series = view === 'comparison' ? forecastComparisonSeries() : forecastData?.models;
+  const ready = !!series?.some(model => model.hours?.length);
+  document.getElementById('fcChartsEmpty').hidden = ready;
   document.querySelectorAll('[data-chart-view]').forEach(panel => {
     panel.hidden = !ready || (panel.dataset.chartView !== view &&
       !(panel.dataset.chartView === 'extras' && ['uncertainty', 'upperair'].includes(view)));
