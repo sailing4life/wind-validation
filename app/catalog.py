@@ -7,6 +7,11 @@ from .domain import ModelDefinition
 from .geo import RIO_BAY_BBOX, detect_country, in_bbox
 
 
+WRF_GFS_3KM_ID = "wrf_3km"
+RIO_COMPARISON_IMPORTS = frozenset({WRF_GFS_3KM_ID, "fuxicfd_rio"})
+RIO_PUSH_MODEL_IDS = RIO_COMPARISON_IMPORTS | {"wrf_rio"}
+
+
 def default_model_catalog() -> list[ModelDefinition]:
     return [
         ModelDefinition(
@@ -79,6 +84,15 @@ def default_model_catalog() -> list[ModelDefinition]:
             category="regional",
             coverage_bbox=dict(RIO_BAY_BBOX),
             priority_by_country={"BR": 30},
+            on_demand=True,
+            comparison_only=True,
+        ),
+        ModelDefinition(
+            model_id=WRF_GFS_3KM_ID,
+            provider="WRF-GFS 3 km",
+            category="regional",
+            coverage_bbox=dict(RIO_BAY_BBOX),
+            priority_by_country={"BR": 32},
             on_demand=True,
             comparison_only=True,
         ),

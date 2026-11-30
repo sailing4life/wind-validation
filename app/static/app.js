@@ -413,15 +413,18 @@ function populateModelToggles(series, winner, runTimes) {
   series.forEach((s) => {
     const color   = getModelColor(s.model_id);
     const isWinner = s.model_id === winner;
-    if (isWinner) selectedModels.add(s.model_id);
+    const isActive = isWinner || (s.comparison_only && s.points.some(point =>
+      point.model_ws_ms != null || point.model_ws_ms_obs != null));
+    if (isActive) selectedModels.add(s.model_id);
+    const label = s.comparison_only ? comparisonSeriesLabel(s) : s.model_id;
 
     const runLabel = fmtRun(runTimes[s.model_id]);
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "model-toggle" + (isWinner ? " active" : "");
+    btn.className = "model-toggle" + (isActive ? " active" : "");
     btn.style.setProperty("--mt-color", color);
     btn.dataset.modelId = s.model_id;
-    btn.innerHTML = `<span class="mt-dot"></span>${fcEscape(s.model_id)}${isWinner ? " ★" : ""}${runLabel ? `<span class="mt-run">${runLabel}</span>` : ""}`;
+    btn.innerHTML = `<span class="mt-dot"></span>${fcEscape(label)}${isWinner ? " ★" : ""}${runLabel ? `<span class="mt-run">${runLabel}</span>` : ""}`;
     btn.addEventListener("click", () => {
       if (selectedModels.has(s.model_id)) {
         selectedModels.delete(s.model_id);
@@ -520,7 +523,17 @@ function drawLineChart(canvas, cssH, obsVals, modelLines, times, { minY, maxY, y
   }
 
   // model lines (thinner, drawn first so obs is on top)
-  modelLines.forEach(({ vals, color }) => drawLine(vals, color, 1.8));
+  modelLines.forEach(({ vals, color, markers }) => {
+    drawLine(vals, color, 1.8);
+    if (!markers) return;
+    ctx.fillStyle = color;
+    vals.forEach((value, i) => {
+      if (value == null) return;
+      ctx.beginPath();
+      ctx.arc(xAt(i), yAt(Math.max(minY, Math.min(maxY, value))), 2.5, 0, Math.PI * 2);
+      ctx.fill();
+    });
+  });
   // obs line (slightly thicker, on top)
   if (obsVals.some(v => v != null)) drawLine(obsVals, "#16a34a", 2.2);
 
@@ -656,7 +669,7 @@ function drawCharts() {
         vals: s.points.map(p => {
           const obs = p.obs_ws_ms, mod = p[wsField];
           return (obs != null && mod != null) ? (mod - obs) * MS_TO_KT : null;
-        }), color,
+        }), color, markers: s.comparison_only,
       });
       dirErrLines.push({
         vals: s.points.map(p => {
@@ -664,7 +677,7 @@ function drawCharts() {
           if (obs == null || mod == null) return null;
           const diff = Math.abs(obs - mod) % 360;
           return diff > 180 ? 360 - diff : diff;
-        }), color,
+        }), color, markers: s.comparison_only,
       });
     }
 
@@ -698,7 +711,7 @@ function drawCharts() {
     for (const s of latestSeries) {
       if (!selectedModels.has(s.model_id)) continue;
       const color = getModelColor(s.model_id);
-      speedLines.push({ vals: s.points.map(p => p[wsField] != null ? p[wsField] * MS_TO_KT : null), color });
+      speedLines.push({ vals: s.points.map(p => p[wsField] != null ? p[wsField] * MS_TO_KT : null), color, markers: s.comparison_only });
       dirLines.push({   vals: s.points.map(p => p[wdField]), color });
     }
 
@@ -835,7 +848,11 @@ function renderValidationResult(data, {loadForecast = true, updateNow = true} = 
   appendObservationCredits(metaBlock, data.observation_points);
 
   // ── ranking table ──
+  const seriesById = new Map((data.time_series || []).map(series => [series.model_id, series]));
   data.models.forEach((row) => {
+    const series = seriesById.get(row.model_id);
+    const label = series?.comparison_only ? comparisonSeriesLabel(series) : row.model_id;
+    const status = row.status === 'comparison_only' ? 'Comparison only' : row.status;
     const tr = document.createElement("tr");
     if (row.model_id === data.winner_model_id) tr.className = "winner-row";
     const isWinner = row.model_id === data.winner_model_id;
@@ -843,12 +860,12 @@ function renderValidationResult(data, {loadForecast = true, updateNow = true} = 
     const note = (row.reasons || []).join(", ");
     const runTip = row.run_time_utc ? `title="Run: ${fmtUTC(row.run_time_utc)}"` : "";
     tr.innerHTML = `
-      <td class="model-cell ${isWinner ? "winner-cell" : ""}" ${runTip}>${fcEscape(row.model_id)}${isWinner ? " ★" : ""}</td>
+      <td class="model-cell ${isWinner ? "winner-cell" : ""}" ${runTip}>${fcEscape(label)}${isWinner ? " ★" : ""}</td>
       <td>${fmt2(row.vector_rmse_uv)}</td>
       <td>${fmt2(row.rmse_ws)}</td>
       <td>${fmt2(row.bias_ws)}</td>
       <td>${row.n_samples}</td>
-      <td><span class="badge ${badgeCls}" title="${fcEscape(note)}">${fcEscape(row.status)}</span></td>
+      <td><span class="badge ${badgeCls}" title="${fcEscape(note)}">${fcEscape(status)}</span></td>
     `;
     rankingBody.appendChild(tr);
   });
@@ -924,7 +941,11 @@ function renderStationEvidence(stationId) {
   panel.style.display = '';
   document.getElementById('stationEvidenceTitle').textContent = `Station evidence · ${stationId}`;
   const times = series.points.map(p => p.time_utc);
-  const lines = [...selectedModels].map(id => ({ vals: series.points.map(p => p[id] != null ? p[id] * 1.94384 : null), color: getModelColor(id) }));
+  const lines = [...selectedModels].map(id => ({
+    vals: series.points.map(p => p[id] != null ? p[id] * 1.94384 : null),
+    color: getModelColor(id),
+    markers: latestSeries.some(model => model.model_id === id && model.comparison_only),
+  }));
   const values = [...series.points.map(p => p.obs_ws_ms).filter(v => v != null), ...lines.flatMap(l => l.vals).filter(v => v != null)].map(v => v * (v > 30 ? 1 : 1));
   const max = Math.max(10, ...(values.length ? values : [10]));
   const bound = Math.ceil(max / 5) * 5;

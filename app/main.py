@@ -20,7 +20,7 @@ from fastapi import Body, FastAPI, File, Header, HTTPException, Query, UploadFil
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from .catalog import catalog_as_dict
+from .catalog import RIO_PUSH_MODEL_IDS, catalog_as_dict
 from .config import SETTINGS
 from .domain import ForecastValue
 from .forecast_broker import ForecastBroker
@@ -128,7 +128,7 @@ def forecast(payload: ForecastRequest) -> dict:
         radius_km=payload.radius_km,
     )
     retry_after = openmeteo_client.cooldown_remaining()
-    if not result.get("models") and retry_after:
+    if not (result.get("models") or result.get("imported_comparisons")) and retry_after:
         retry_minutes = (retry_after + 59) // 60
         raise HTTPException(status_code=503,
                             detail=f"Open-Meteo is tijdelijk beperkt. Probeer het over ongeveer {retry_minutes} minuten opnieuw of toon de opgeslagen forecast.",
@@ -191,12 +191,12 @@ async def push_forecasts(payload: ForecastPushRequest, x_ingest_token: str = Hea
         raise HTTPException(status_code=401, detail="Invalid ingest token")
     if not store.enabled:
         raise HTTPException(status_code=503, detail="Forecast archive requires a configured DATABASE_URL")
-    fetched_at = datetime.now(UTC) if payload.model_id in {"wrf_rio", "fuxicfd_rio"} else None
+    fetched_at = datetime.now(UTC) if payload.model_id in RIO_PUSH_MODEL_IDS else None
     rows = [
         ForecastValue(
             model_id=payload.model_id, run_time_utc=payload.run_time_utc, valid_time_utc=p.valid_time_utc,
             lat=p.lat, lon=p.lon, u10=p.u10, v10=p.v10, gust_ms=p.gust_ms, temp_c=p.temp_c,
-            fetched_at_utc=fetched_at,
+            pressure_msl_hpa=p.pressure_msl_hpa, fetched_at_utc=fetched_at,
         )
         for p in payload.points
     ]

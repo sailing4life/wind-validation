@@ -15,7 +15,7 @@ import httpx
 from .cache import TTLCache
 from .openmeteo_client import get_openmeteo
 from .calibration import CalibrationSample, band_from_sigma, bias_drift, blend_hour, calibrate, circular_delta, scale_gust
-from .catalog import select_candidate_models
+from .catalog import RIO_COMPARISON_IMPORTS, RIO_PUSH_MODEL_IDS, WRF_GFS_3KM_ID, select_candidate_models
 from .config import Settings
 from .domain import ForecastValue, Observation, ScoreRow
 from .forecast_adapters import OpenMeteoForecastAdapter
@@ -32,8 +32,7 @@ logger = logging.getLogger("wind_validation")
 _ALADIN_CZ_ID = "aladin_cz"
 # On-demand models with no live server fetch: their runs arrive via the push
 # ingest endpoint and are only ever read back from the durable archive.
-_RIO_PUSH_MODEL_IDS = {"wrf_rio", "fuxicfd_rio"}
-_PUSH_ONLY_IDS = {"fuxicfd_palma"} | _RIO_PUSH_MODEL_IDS
+_PUSH_ONLY_IDS = {"fuxicfd_palma"} | RIO_PUSH_MODEL_IDS
 
 # After a slow/failed ALADIN download, skip the source for a while so repeat
 # validations don't burn the whole fetch budget on a crawling ČHMÚ server.
@@ -162,7 +161,7 @@ def nearest_forecast(cands: list[ForecastValue], slat: float, slon: float, not_a
         )]
         # An experimental run's initialization describes the model, while
         # ingest time is our evidence that the run was available operationally.
-        cands = [row for row in cands if row.model_id not in _RIO_PUSH_MODEL_IDS or (
+        cands = [row for row in cands if row.model_id not in RIO_PUSH_MODEL_IDS or (
             row.fetched_at_utc is not None and row.fetched_at_utc <= not_after
             and row.fetched_at_utc <= row.valid_time_utc
         )]
@@ -539,10 +538,16 @@ class ValidationService:
 
         # Track latest run time per model (for display)
         latest_run: dict[str, datetime] = {}
+        late_imports: set[str] = set()
         for (mid, _), fvs in fc_index.items():
             for fv in fvs:
                 if fv.run_time_source == "source" and fv.run_time_utc and (mid not in latest_run or fv.run_time_utc > latest_run[mid]):
                     latest_run[mid] = fv.run_time_utc
+                if mid in RIO_COMPARISON_IMPORTS and (
+                    fv.fetched_at_utc is None or fv.fetched_at_utc > fv.valid_time_utc
+                ):
+                    late_imports.add(mid)
+        candidates = [m for m in candidates if m.model_id != WRF_GFS_3KM_ID or m.model_id in latest_run]
 
         def nearest_fc(model_id: str, slat: float, slon: float, t: datetime, not_after: datetime | None = None):
             return nearest_forecast(fc_index.get((model_id, t), []), slat, slon, not_after)
@@ -586,6 +591,7 @@ class ValidationService:
                 obs_uv.append((sample.obs_u, sample.obs_v))
                 fc_uv.append((sample.model_u, sample.model_v))
             if len(obs_uv) < self.settings.min_samples:
+                retrospective = model.model_id in late_imports
                 rows.append(
                     ScoreRow(
                         model_id=model.model_id,
@@ -596,8 +602,9 @@ class ValidationService:
                         rmse_ws=None,
                         bias_ws=None,
                         dir_err_deg=None,
-                        status="insufficient_data",
-                        reasons=["below_min_samples"],
+                        status="comparison_only" if retrospective else "insufficient_data",
+                        reasons=["Some valid times predate verified availability. Scores require availability at observation time."]
+                        if retrospective else ["below_min_samples"],
                     )
                 )
                 continue
@@ -737,7 +744,10 @@ class ValidationService:
                     "model_ws_ms_obs": model_ws_obs,
                     "model_wd_deg_obs": model_wd_obs,
                 })
-            time_series.append({"model_id": model.model_id, "points": points})
+            series = {"model_id": model.model_id, "points": points}
+            if model.model_id in RIO_COMPARISON_IMPORTS and model.model_id in latest_run:
+                series.update(provider=model.provider, comparison_only=True, retrospective=model.model_id in late_imports)
+            time_series.append(series)
 
         station_series = []
         for station in stations:
@@ -846,6 +856,57 @@ class ValidationService:
         self._forecast_context.set(key, context)
         return context
 
+    def _imported_comparisons(self, lat: float, lon: float, now: datetime, end: datetime) -> list[dict]:
+        if not self.store or not is_rio_bay(lat, lon):
+            return []
+
+        # Keep the most recent initialized run intact within the Analysis lookback.
+        # Retrospective values are displayed separately from the operational forecast.
+        rows = self.store.load_forecasts(
+            sorted(RIO_COMPARISON_IMPORTS), now - timedelta(days=7), end,
+            lat, lon, radius_km=_RIO_POINT_TOLERANCE_KM,
+        )
+        comparisons = []
+        for model in self.repo.models:
+            if model.model_id not in RIO_COMPARISON_IMPORTS or model.status != "ACTIVE":
+                continue
+            matches = [row for row in rows if row.model_id == model.model_id
+                       and row.run_time_utc <= now
+                       and (row.fetched_at_utc is None or row.fetched_at_utc <= now)
+                       and haversine_km(lat, lon, row.lat, row.lon) <= _RIO_POINT_TOLERANCE_KM]
+            if not matches:
+                continue
+            run_time = max(row.run_time_utc for row in matches)
+            run = _freshest_archived_hours([row for row in matches if row.run_time_utc == run_time], lat, lon)
+            fetch_times = [row.fetched_at_utc for row in run if row.fetched_at_utc is not None]
+            comparisons.append({
+                "model_id": model.model_id,
+                "provider": model.provider,
+                "comparison_only": True,
+                "retrospective": any(row.fetched_at_utc is None or row.fetched_at_utc > row.valid_time_utc for row in run),
+                "run_time_utc": run_time,
+                "fetched_at_utc": min(fetch_times) if len(fetch_times) == len(run) else None,
+                "hours": [self._raw_forecast_hour(row) for row in run],
+            })
+        return comparisons
+
+    @staticmethod
+    def _raw_forecast_hour(fv: ForecastValue) -> dict:
+        ws, wd = uv_to_speed_dir(fv.u10, fv.v10)
+        return {
+            "time_utc": fv.valid_time_utc,
+            "ws_ms": ws,
+            "gust_ms": fv.gust_ms,
+            "wd_deg": wd,
+            "temp_c": fv.temp_c,
+            "precip_mm": fv.precip_mm,
+            "cloud_cover_pct": fv.cloud_cover_pct,
+            "pressure_msl_hpa": fv.pressure_msl_hpa,
+            "shortwave_wm2": fv.shortwave_wm2,
+            "cape_jkg": fv.cape_jkg,
+            "boundary_layer_height_m": fv.boundary_layer_height_m,
+        }
+
     def forecast_point(
         self,
         lat: float,
@@ -856,8 +917,6 @@ class ValidationService:
         hours_ahead: int,
         radius_km: float | None = None,
     ) -> dict:
-        from .scoring import uv_to_speed_dir
-
         now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
         calibration_now = datetime.now(timezone.utc)
         end = now + timedelta(hours=hours_ahead)
@@ -883,7 +942,7 @@ class ValidationService:
         # model_id → valid_time → (forecast, calibration)
         member_hours: dict[str, dict[datetime, tuple[ForecastValue, dict]]] = defaultdict(dict)
         for model in catalog:
-            if model.status != "ACTIVE":
+            if model.status != "ACTIVE" or model.model_id == WRF_GFS_3KM_ID:
                 continue
             if rio_bay and not in_bbox(lat, lon, model.coverage_bbox):
                 continue
@@ -932,20 +991,7 @@ class ValidationService:
 
             hours_list = []
             for fv in sorted(fvs, key=lambda x: x.valid_time_utc):
-                ws, wd = uv_to_speed_dir(fv.u10, fv.v10)
-                row = {
-                    "time_utc": fv.valid_time_utc,
-                    "ws_ms": ws,
-                    "gust_ms": fv.gust_ms,
-                    "wd_deg": wd,
-                    "temp_c": fv.temp_c,
-                    "precip_mm": fv.precip_mm,
-                    "cloud_cover_pct": fv.cloud_cover_pct,
-                    "pressure_msl_hpa": fv.pressure_msl_hpa,
-                    "shortwave_wm2": fv.shortwave_wm2,
-                    "cape_jkg": fv.cape_jkg,
-                    "boundary_layer_height_m": fv.boundary_layer_height_m,
-                }
+                row = self._raw_forecast_hour(fv)
                 if model.model_id in weights:
                     cal = self._calibrate_member_hour(
                         fv, samples_by_model.get(model.model_id, []),
@@ -959,7 +1005,7 @@ class ValidationService:
                         # remain comparable in the UI.
                         row["corrected_ws_ms"] = cal["ws_ms"]
                         row["corrected_wd_deg"] = cal["wd_deg"]
-                        row["corrected_gust_ms"] = scale_gust(fv.gust_ms, ws, cal["ws_ms"])
+                        row["corrected_gust_ms"] = scale_gust(fv.gust_ms, row["ws_ms"], cal["ws_ms"])
                         for key in ("ws_p10_ms", "ws_p90_ms", "wd_p10_deg", "wd_p90_deg"):
                             if key in cal:
                                 row[key] = cal[key]
@@ -1042,6 +1088,7 @@ class ValidationService:
             "bias_ws_ms": bias_ws_ms,
             "hours_ahead": hours_ahead,
             "models": models_series,
+            "imported_comparisons": self._imported_comparisons(lat, lon, calibration_now, end),
             "archive_fallbacks": archive_fallbacks,
             "blend": blend_series,
             "location_fingerprint": self.fingerprint_service.fingerprint(lat, lon) if self.fingerprint_service else None,
