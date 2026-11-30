@@ -231,7 +231,27 @@ forecast link. PortosRio supplies observed wind at RJ-4 and Fortaleza de Santa
 Cruz, wave observations at RJ-4 and Ilha do Pai, and swell at Ilha do Pai.
 Coastal stations carry separate timestamps for each type of measurement.
 
-Send external WRF and FuXi point forecasts to the existing
+In Briefing for Rio, **Report options → Upload WRF GRIB** archives the original
+WRF GRIB2 on the service volume. The file must contain earth-relative 10 m
+wind on a regular latitude/longitude grid. Forecast and Analysis sample the
+grid at the pin and observation stations. Briefing uses the archived grid for
+wind maps when the model selection is Auto or WRF. The WRF trace retains its
+native valid times, including half-hour steps. Ensemble mean and sample sigma
+are calculated on full UTC hours with at least two operational models.
+
+Automated WRF runs can send the same original file as multipart form data:
+
+```bash
+curl --fail-with-body -H "X-Ingest-Token: $INGEST_TOKEN" \
+  -F "file=@rio_gloria_10m.grib2" \
+  https://wind-validation.jellelourens.nl/api/forecasts/push-grib
+```
+
+The server hashes the file so resubmitting the same GRIB keeps a single copy.
+`WRF_GRIB_DIR` can override its storage directory. The Railway deployment uses
+the mounted volume by default.
+
+For legacy WRF point archives and new FuXi point forecasts, use
 `POST /api/forecasts/push` using the configured `X-Ingest-Token` header and
 respectively `wrf_rio` or `fuxicfd_rio` as `model_id`. The payload includes
 `run_time_utc` and a `points` array with `valid_time_utc`, `lat`, `lon`, `u10`

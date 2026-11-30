@@ -270,28 +270,54 @@ function renderModelToggles() {
 // â”€â”€ Shared chart config â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 // â”€â”€ Ensemble stats â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 function computeEnsembleStats(selectedSeries) {
-  const timeMap = new Map(); // ISO string â†’ number[]
-  for (const series of selectedSeries) {
-    for (const h of series.hours) {
-      if (h.ws_ms == null) continue;
-      const kt = h.ws_ms * MS_TO_KT;
-      if (!timeMap.has(h.time_utc)) timeMap.set(h.time_utc, []);
-      timeMap.get(h.time_utc).push(kt);
+  const hourMs = 60 * 60 * 1000;
+  const byTime = new Map();
+  // The native traces keep their own cadence. Compare models on whole UTC hours.
+  for (const [index, series] of selectedSeries.entries()) {
+    for (const hour of series.hours) {
+      const time = appTime.parse(hour.time_utc).getTime();
+      if (time % hourMs !== 0) continue;
+      if (!byTime.has(time)) byTime.set(time, new Map());
+      if (Number.isFinite(hour.ws_ms)) byTime.get(time).set(index, hour.ws_ms * MS_TO_KT);
     }
   }
-  const sorted = [...timeMap.entries()].sort((a, b) => a[0].localeCompare(b[0]));
-  const times = sorted.map(e => e[0]);
-  const means = sorted.map(e => {
-    const v = e[1];
-    return +(v.reduce((a, b) => a + b, 0) / v.length).toFixed(2);
-  });
-  const stds = sorted.map(e => {
-    const v = e[1];
-    if (v.length < 2) return 0;
-    const m = v.reduce((a, b) => a + b, 0) / v.length;
-    return +Math.sqrt(v.reduce((a, b) => a + (b - m) ** 2, 0) / (v.length - 1)).toFixed(2);
-  });
-  return { times, means, stds };
+  const hours = [...byTime.keys()].sort((a, b) => a - b);
+  const stats = {times: [], means: [], stds: [], upper: [], lower: [], counts: []};
+  const round = value => +value.toFixed(2);
+  for (let time = hours[0]; time <= hours.at(-1); time += hourMs) {
+    const values = [...(byTime.get(time)?.values() || [])];
+    const count = values.length;
+    const mean = count < 2 ? null : values.reduce((sum, value) => sum + value, 0) / count;
+    const sigma = mean == null ? null : Math.sqrt(
+      values.reduce((sum, value) => sum + (value - mean) ** 2, 0) / (count - 1)
+    );
+    stats.times.push(new Date(time).toISOString());
+    stats.means.push(mean == null ? null : round(mean));
+    stats.stds.push(sigma == null ? null : round(sigma));
+    stats.upper.push(sigma == null ? null : round(mean + sigma));
+    stats.lower.push(sigma == null ? null : round(mean - sigma));
+    stats.counts.push(count);
+  }
+  return stats;
+}
+
+function ensembleWindTraces(stats) {
+  if (!stats.means.some(Number.isFinite)) return [];
+  return [
+    {
+      x: stats.times, y: stats.upper, type: 'scatter', mode: 'lines',
+      line: { width: 0 }, showlegend: false, hoverinfo: 'skip',
+    },
+    {
+      x: stats.times, y: stats.lower, name: '+/-1 sigma', type: 'scatter', mode: 'lines',
+      fill: 'tonexty', fillcolor: 'rgba(20,184,166,0.18)', line: { width: 0 }, hoverinfo: 'skip',
+    },
+    {
+      x: stats.times, y: stats.means, name: 'Ensemble mean', type: 'scatter', mode: 'lines+markers',
+      line: { color: '#000', width: 2, dash: 'dash' }, marker: { size: 4 },
+      customdata: stats.counts, hovertemplate: '%{y:.2f} kt · %{customdata} models<extra>Ensemble mean</extra>',
+    },
+  ];
 }
 
 // â”€â”€ Value labels every 3h â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -483,36 +509,7 @@ function renderEnsembleChart() {
 
   // Ensemble mean + +/-1 sigma band
   const operational = selected.filter(series => !series.comparison_only);
-  if (operational.length > 1) {
-    const stats = computeEnsembleStats(operational);
-    const upper = stats.means.map((m, i) => +(m + stats.stds[i]).toFixed(2));
-    const lower = stats.means.map((m, i) => +(m - stats.stds[i]).toFixed(2));
-
-    // Upper bound (invisible anchor for fill)
-    traces.push({
-      x: stats.times, y: upper,
-      type: 'scatter', mode: 'lines',
-      line: { width: 0, color: 'rgba(20,184,166,0)' },
-      showlegend: false, hoverinfo: 'skip',
-    });
-    // Lower bound fills to previous trace
-    traces.push({
-      x: stats.times, y: lower,
-      name: '+/-1 sigma',
-      type: 'scatter', mode: 'lines',
-      fill: 'tonexty',
-      fillcolor: 'rgba(20,184,166,0.18)',
-      line: { width: 0, color: 'rgba(20,184,166,0)' },
-      hoverinfo: 'skip',
-    });
-    // Mean line
-    traces.push({
-      x: stats.times, y: stats.means,
-      name: 'Ensemble mean',
-      type: 'scatter', mode: 'lines',
-      line: { color: '#000000', width: 2, dash: 'dash' },
-    });
-  }
+  if (operational.length > 1) traces.push(...ensembleWindTraces(computeEnsembleStats(operational)));
 
   const layout = {
     ...LIGHT_LAYOUT,

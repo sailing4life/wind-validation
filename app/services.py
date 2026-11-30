@@ -8,6 +8,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from uuid import uuid4
 
 import httpx
@@ -30,6 +31,7 @@ from .scoring import compute_metrics, speed_dir_to_uv, uv_to_speed_dir
 logger = logging.getLogger("wind_validation")
 
 _ALADIN_CZ_ID = "aladin_cz"
+_WRF_RIO_ID = "wrf_rio"
 # On-demand models with no live server fetch: their runs arrive via the push
 # ingest endpoint and are only ever read back from the durable archive.
 _PUSH_ONLY_IDS = {"fuxicfd_palma"} | RIO_PUSH_MODEL_IDS
@@ -295,6 +297,7 @@ class ValidationService:
         settings: Settings,
         fingerprint_service: LocationFingerprintService | None = None,
         store: PostgresStore | None = None,
+        wrf_archive_root: Path | None = None,
     ) -> None:
         self.repo = repo
         self.broker = broker
@@ -309,6 +312,7 @@ class ValidationService:
         self._validation_context: TTLCache[dict] = TTLCache(ttl_seconds=settings.cache_ttl_seconds)
         self._forecast_context: TTLCache[dict] = TTLCache(ttl_seconds=settings.cache_ttl_seconds)
         self.store = store
+        self.wrf_archive_root = wrf_archive_root
 
     def _cache_key(
         self,
@@ -493,6 +497,18 @@ class ValidationService:
 
         # On-demand fetch: augment index with exact pin + obs station coordinates
         all_coords = list({(lat, lon)} | {(s.lat, s.lon) for s in stations})
+        if self.wrf_archive_root is not None and any(model.model_id == _WRF_RIO_ID for model in candidates):
+            try:
+                from .wrf_archive import sample_wrf_gribs
+
+                native_rows = sample_wrf_gribs(self.wrf_archive_root, all_coords, forecast_start, forecast_end)
+            except Exception:
+                logger.warning("Could not sample the native WRF archive for validation", exc_info=True)
+            else:
+                # The file archive owns native forecasts. Index collocated samples
+                # here so the normal historical cutoff also applies to these runs.
+                for fv in native_rows:
+                    fc_index[(fv.model_id, fv.valid_time_utc)].append(fv)
 
         def _fetch_model(model):
             if model.model_id in _PUSH_ONLY_IDS:
@@ -895,6 +911,36 @@ class ValidationService:
             })
         return comparisons
 
+    def _native_wrf_forecast(
+        self, lat: float, lon: float, start: datetime, end: datetime, available_at: datetime,
+    ) -> tuple[list[ForecastValue], str | None]:
+        root = self.wrf_archive_root
+        if root is None:
+            return [], None
+
+        try:
+            from .wrf_archive import list_wrf_gribs, sample_wrf_grib
+
+            runs = list_wrf_gribs(root)
+        except Exception:
+            logger.warning("Could not list the native WRF archive", exc_info=True)
+            return [], None
+
+        for run in runs:
+            run_id = run["run_id"]
+            try:
+                rows = sample_wrf_grib(root, run_id, [(lat, lon)], start, end)
+            except Exception:
+                logger.warning("Could not sample native WRF run %s", run_id, exc_info=True)
+                continue
+            available = [
+                row for row in rows if row.run_time_utc <= available_at
+                and (row.fetched_at_utc is None or row.fetched_at_utc <= available_at)
+            ]
+            if available:
+                return available, run_id
+        return [], None
+
     @staticmethod
     def _raw_forecast_hour(fv: ForecastValue) -> dict:
         ws, wd = uv_to_speed_dir(fv.u10, fv.v10)
@@ -952,8 +998,11 @@ class ValidationService:
             if rio_bay and not in_bbox(lat, lon, model.coverage_bbox):
                 continue
             comparison_only = getattr(model, "comparison_only", False)
+            native_grib_id = None
             try:
-                if model.model_id in _PUSH_ONLY_IDS:
+                if model.model_id == _WRF_RIO_ID and rio_bay:
+                    fvs, native_grib_id = self._native_wrf_forecast(lat, lon, now, end, calibration_now)
+                elif model.model_id in _PUSH_ONLY_IDS:
                     fvs = []  # filled from the pushed archive by the fallback below
                 elif model.model_id == _OPENWRF_ID:
                     fvs = self.openwrf.fetch_forecast_with_extras(model, [(lat, lon)], now, end)
@@ -970,7 +1019,7 @@ class ValidationService:
             # This also covers the on-demand ALADIN GRIB adapter.  Store the
             # extracted point values and their true source run, rather than a
             # large transient GRIB binary.
-            if self.store and fvs:
+            if self.store and fvs and native_grib_id is None:
                 self.store.save_forecasts(fvs)
 
             if not fvs and self.store:
@@ -1028,6 +1077,7 @@ class ValidationService:
                     "comparison_only": comparison_only,
                     "run_time_utc": next(iter(run_times)) if len(run_times) == 1 else None,
                     "fetched_at_utc": min(fetched_times) if len(fetched_times) == len(fvs) else None,
+                    "native_grib_id": native_grib_id,
                     "hours": hours_list,
                 })
 

@@ -16,7 +16,7 @@ from typing import Literal
 logger = logging.getLogger("wind_validation")
 
 import httpx
-from fastapi import Body, FastAPI, File, Header, HTTPException, Query, UploadFile
+from fastapi import BackgroundTasks, Body, FastAPI, File, Header, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
@@ -24,10 +24,10 @@ from .catalog import RIO_PUSH_MODEL_IDS, catalog_as_dict
 from .config import SETTINGS
 from .domain import ForecastValue
 from .forecast_broker import ForecastBroker
-from .geo import is_rio_bay
+from .geo import in_bbox, is_rio_bay
 from .ingestion import IngestionService
 from .location_fingerprint import LocationFingerprintService
-from .monitoring import LocationMonitoringService
+from .monitoring import LocationMonitoringService, monitoring_active
 from .observation_broker import ObservationBroker
 from .openmeteo_client import async_get_openmeteo, openmeteo_client
 from .repositories import InMemoryRepository
@@ -55,6 +55,8 @@ _uploaded_gribs: dict[str, Path] = {}
 # Briefing archive — durable storage (unlike /tmp uploads) so briefings survive restarts
 BRIEFINGS_DIR = Path(os.getenv("BRIEFINGS_DIR", str(BASE_DIR.parent / "briefings")))
 BRIEFINGS_DIR.mkdir(parents=True, exist_ok=True)
+_VOLUME_ROOT = Path(os.getenv("RAILWAY_VOLUME_MOUNT_PATH") or ("/data" if Path("/data").is_dir() else UPLOAD_DIR))
+WRF_GRIB_DIR = Path(os.getenv("WRF_GRIB_DIR") or _VOLUME_ROOT / "wrf-gribs")
 
 repo = InMemoryRepository()
 store = PostgresStore()
@@ -62,7 +64,10 @@ forecast_broker = ForecastBroker(repo, SETTINGS)
 broker = ObservationBroker(repo, SETTINGS)
 ingestion_service = IngestionService(repo, forecast_broker, broker, store)
 fingerprint_service = LocationFingerprintService(SETTINGS)
-validation_service = ValidationService(repo, broker, forecast_broker.openmeteo, SETTINGS, fingerprint_service=fingerprint_service, store=store)
+validation_service = ValidationService(
+    repo, broker, forecast_broker.openmeteo, SETTINGS,
+    fingerprint_service=fingerprint_service, store=store, wrf_archive_root=WRF_GRIB_DIR,
+)
 monitoring_service = LocationMonitoringService(repo, forecast_broker, broker, validation_service, store)
 ingestion_service.monitoring_service = monitoring_service
 
@@ -180,15 +185,18 @@ def storage_health() -> dict:
     return {"postgres_enabled": store.enabled}
 
 
-@app.post("/api/forecasts/push")
-async def push_forecasts(payload: ForecastPushRequest, x_ingest_token: str = Header(default="")) -> dict:
-    """Ingest an externally computed model run (e.g. the local FuXi-CFD morning
-    run) into the durable archive. validate/forecast read it back on demand."""
+def _require_ingest_token(provided: str) -> None:
     token = SETTINGS.ingest_token
     if not token:
         raise HTTPException(status_code=503, detail="Push ingest disabled: INGEST_TOKEN is not configured")
-    if not hmac.compare_digest(x_ingest_token, token):
+    if not hmac.compare_digest(provided.encode(), token.encode()):
         raise HTTPException(status_code=401, detail="Invalid ingest token")
+
+
+@app.post("/api/forecasts/push")
+async def push_forecasts(payload: ForecastPushRequest, x_ingest_token: str = Header(default="")) -> dict:
+    """Ingest externally computed point forecasts into the durable archive."""
+    _require_ingest_token(x_ingest_token)
     if not store.enabled:
         raise HTTPException(status_code=503, detail="Forecast archive requires a configured DATABASE_URL")
     fetched_at = datetime.now(UTC) if payload.model_id in RIO_PUSH_MODEL_IDS else None
@@ -203,6 +211,36 @@ async def push_forecasts(payload: ForecastPushRequest, x_ingest_token: str = Hea
     await asyncio.to_thread(store.save_forecasts, rows)
     logger.info("forecast_push: %d points for %s run %s", len(rows), payload.model_id, payload.run_time_utc.isoformat())
     return {"model_id": payload.model_id, "run_time_utc": payload.run_time_utc, "stored": len(rows)}
+
+
+@app.post("/api/forecasts/push-grib")
+def push_wrf_grib(
+    background_tasks: BackgroundTasks, file: UploadFile = File(...), x_ingest_token: str = Header(default=""),
+) -> dict:
+    from .wrf_archive import import_wrf_grib
+
+    _require_ingest_token(x_ingest_token)
+    try:
+        archive = import_wrf_grib(file.file, file.filename or "wrf.grib2", WRF_GRIB_DIR)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
+        logger.exception("Could not store the native WRF GRIB")
+        raise HTTPException(status_code=503, detail="The WRF file archive is unavailable") from exc
+    if store.enabled and datetime.fromisoformat(archive["last_valid_time_utc"]) >= datetime.now(UTC):
+        background_tasks.add_task(_refresh_wrf_locations, archive["coverage_bbox"])
+    return {**archive, "model_id": "wrf_rio"}
+
+
+def _refresh_wrf_locations(bbox: dict[str, float]) -> None:
+    now = datetime.now(UTC)
+    try:
+        for location in store.list_locations():
+            lat, lon = location["lat"], location["lon"]
+            if is_rio_bay(lat, lon) and in_bbox(lat, lon, bbox) and monitoring_active(location, now):
+                monitoring_service.refresh_location(location["id"])
+    except Exception:
+        logger.exception("Could not refresh followed locations after a WRF upload")
 
 
 @app.get("/api/rio/observations")
@@ -272,6 +310,13 @@ def location_snapshot(location_id: int, response: Response) -> dict:
 
 def _windmap_model_params(model_id: str, lat: float, lon: float) -> tuple[str, str]:
     """Resolve the requested model to an available native GRIB product."""
+    if model_id.startswith("wrf_grib_"):
+        from .wrf_archive import wrf_grib_path
+
+        path = wrf_grib_path(WRF_GRIB_DIR, model_id.removeprefix("wrf_grib_"))
+        if path is None:
+            raise ValueError("The WRF GRIB is not available in the archive.")
+        return ("", f"local_upload:{path}")
     if model_id.startswith("upload_"):
         upload_id = model_id[len("upload_"):]
         path = _uploaded_gribs.get(upload_id)

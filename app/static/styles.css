@@ -1694,6 +1694,9 @@ a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .fc-model-detail:hover { background: transparent; text-decoration: underline; }
 .fc-detail-dialog { width: min(1000px, calc(100vw - 40px)); max-height: calc(100dvh - 48px); margin: auto; padding: 26px 28px; border: 1px solid var(--line); border-radius: 10px; color: var(--ink); overflow-y: auto; }
 .fc-detail-dialog::backdrop { background: rgba(15, 23, 42, .45); }
+#bfPushWrfDialog { width: min(460px, calc(100vw - 24px)); }
+#bfPushWrfForm label { display: grid; gap: 6px; margin: 0 0 14px; }
+#bfPushWrfForm input { width: 100%; }
 .fc-detail-header { display: flex; justify-content: space-between; align-items: center; gap: 20px; }
 .fc-detail-header h2 { margin: 0; font-size: 23px; }
 .fc-detail-description { color: var(--ink-muted); font-size: 12px; line-height: 1.7; margin: 14px 0 18px; }

@@ -217,6 +217,7 @@ class ForecastModelSeries(BaseModel):
     retrospective: bool = False
     run_time_utc: datetime | None = None
     fetched_at_utc: datetime | None = None
+    native_grib_id: str | None = None
     hours: list[ForecastHour]
 
 

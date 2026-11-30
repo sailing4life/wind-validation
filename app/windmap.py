@@ -11,7 +11,7 @@ spacing. Other supported sources dispatch to their own GRIB adapters.
 
 Rendering per frame
 -------------------
-1. OpenStreetMap basemap (OSM zoom 9)
+1. OpenStreetMap basemap
 2. Smooth wind-speed shading  (pcolormesh, Gouraud, semi-transparent, full grid)
 3. Meteorological wind barbs  (half=5 kt, full=10 kt, flag=50 kt; subsampled
    for AROME so barbs don't overlap)
@@ -29,9 +29,14 @@ import gc
 import io
 import math
 import logging
+import os
 import time
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from email.utils import parsedate_to_datetime
+from threading import Lock
 
 import httpx
 import matplotlib
@@ -48,17 +53,29 @@ logger = logging.getLogger("wind_validation.windmap")
 # (lon half-extent is wider to compensate for cos(lat) compression)
 AREA_LAT_DEG = 0.23   # ~25 km
 AREA_LON_DEG = 0.38   # ~26 km at 52°N  (0.38 × cos(52°) × 111 ≈ 26 km)
-OSM_ZOOM  = 12        # sharper coastline, waterways, harbour features
+OSM_ZOOM  = 11        # roughly native pixel density for a 900 px export
 TILE_PX   = 256
 FRAME_MS  = 600       # ms per GIF frame
 MAX_WS_KT = 35.0      # top of colour scale (knots)
 MS_TO_KT  = 1.943844
-# CartoDB Voyager — land/water clearly differentiated, clean for wind overlays
-TILE_URL  = "https://{sub}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png"
-TILE_SUBS = ("a", "b", "c", "d")
+TILE_URL  = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
 TILE_UA   = "wind-validation/1.0 (contact: admin@jellelourens.nl)"
 FIG_W_PX  = 900
 FIG_H_PX  = 680
+_TILE_CACHE_SECONDS = 7 * 24 * 60 * 60
+_TILE_CACHE_LIMIT = 512
+
+
+@dataclass(frozen=True, slots=True)
+class _CachedTile:
+    png: bytes
+    fresh_until: float
+    etag: str | None
+    last_modified: str | None
+
+
+_tile_cache: OrderedDict[str, _CachedTile] = OrderedDict()
+_tile_cache_lock = Lock()
 
 # Target one wind barb per ~4 km regardless of model resolution
 # AROME001 (0.01°) → stride≈4;  AROME0025 (0.025°) → stride≈2;  ICON-D2 (0.02°) → stride≈2
@@ -67,8 +84,8 @@ BARB_SPACING_DEG = 0.04
 # ── wind colormap (built once at import time) ──────────────────────────────────
 # Smooth cool→warm progression that reads as increasing intensity (calm pale
 # blue → teal → green → amber → orange → red → storm violet), with the top end
-# darkening so strong wind looks visually "heavier". Alpha fades in with speed
-# so calm water stays clear and the basemap shows through.
+# darkening so strong wind looks visually "heavier". Keep the coastline visible
+# across the full speed range.
 _n = 256
 _t = np.linspace(0, 1, _n)
 _base = mcolors.LinearSegmentedColormap.from_list(
@@ -76,7 +93,7 @@ _base = mcolors.LinearSegmentedColormap.from_list(
     ["#dceff7", "#9fd0e6", "#57b6c9", "#3fae8f", "#5bb56a",
      "#9cc551", "#e4c24a", "#ec9a44", "#e06a45", "#c73f55", "#8f3a86"],
 )(_t)
-_base[:, 3] = np.clip(0.05 + _t * 0.72, 0.0, 0.82)   # calm → transparent, strong → opaque
+_base[:, 3] = 0.05 + _t * 0.53
 CMAP_WIND = mcolors.ListedColormap(_base, name="wind_kt")
 NORM_WIND = mcolors.Normalize(vmin=0, vmax=MAX_WS_KT)
 
@@ -98,13 +115,59 @@ def _tile_nw(x: int, y: int, zoom: int) -> tuple[float, float]:
     return lat, lon
 
 
-def _fetch_one_tile(x: int, y: int, zoom: int) -> Image.Image:
-    sub = TILE_SUBS[(x + y) % len(TILE_SUBS)]
-    url = TILE_URL.format(sub=sub, z=zoom, x=x, y=y)
-    with httpx.Client(headers={"User-Agent": TILE_UA}, timeout=15) as c:
-        resp = c.get(url)
-        resp.raise_for_status()
-    return Image.open(io.BytesIO(resp.content)).convert("RGB")
+def _tile_max_age(headers: httpx.Headers) -> float | None:
+    directives = [part.strip().lower() for part in headers.get("cache-control", "").split(",")]
+    if "no-store" in directives:
+        return None
+    if "no-cache" in directives:
+        return 0
+    try:
+        age = max(0, int(headers.get("age", "0")))
+        for directive in directives:
+            if directive.startswith("max-age="):
+                return max(0, int(directive.split("=", 1)[1].strip('"')) - age)
+        if expires := headers.get("expires"):
+            return max(0, parsedate_to_datetime(expires).timestamp() - time.time())
+    except (TypeError, ValueError, OverflowError):
+        pass
+    return _TILE_CACHE_SECONDS
+
+
+def _fetch_one_tile(client: httpx.Client, x: int, y: int, zoom: int) -> Image.Image:
+    url = TILE_URL.format(z=zoom, x=x % (2 ** zoom), y=y)
+    with _tile_cache_lock:
+        cached = _tile_cache.get(url)
+        if cached:
+            _tile_cache.move_to_end(url)
+    if cached and cached.fresh_until > time.monotonic():
+        return Image.open(io.BytesIO(cached.png)).convert("RGB")
+
+    validators = {}
+    if cached and cached.etag:
+        validators["If-None-Match"] = cached.etag
+    if cached and cached.last_modified:
+        validators["If-Modified-Since"] = cached.last_modified
+    response = client.get(url, headers=validators)
+    if response.status_code == 304 and cached:
+        png = cached.png
+    else:
+        response.raise_for_status()
+        png = response.content
+    image = Image.open(io.BytesIO(png)).convert("RGB")
+    max_age = _tile_max_age(response.headers)
+    with _tile_cache_lock:
+        if max_age is None:
+            _tile_cache.pop(url, None)
+        else:
+            _tile_cache[url] = _CachedTile(
+                png, time.monotonic() + max_age,
+                response.headers.get("etag") or (cached.etag if cached else None),
+                response.headers.get("last-modified") or (cached.last_modified if cached else None),
+            )
+            _tile_cache.move_to_end(url)
+            if len(_tile_cache) > _TILE_CACHE_LIMIT:
+                _tile_cache.popitem(last=False)
+    return image
 
 
 def _get_basemap(
@@ -118,17 +181,26 @@ def _get_basemap(
     cols, rows = x1 - x0 + 1, y1 - y0 + 1
     canvas = Image.new("RGB", (cols * TILE_PX, rows * TILE_PX), (220, 220, 220))
     tile_list = [(x0 + c, y0 + r) for r in range(rows) for c in range(cols)]
-    with ThreadPoolExecutor(max_workers=min(len(tile_list), 12)) as pool:
+    headers = {"User-Agent": TILE_UA}
+    if domain := os.getenv("RAILWAY_PUBLIC_DOMAIN"):
+        headers["Referer"] = f"https://{domain}/"
+    loaded = 0
+    with httpx.Client(headers=headers, timeout=5) as client, ThreadPoolExecutor(max_workers=min(len(tile_list), 4)) as pool:
         futs = {
-            pool.submit(_fetch_one_tile, tx, ty, zoom): (tx - x0, ty - y0)
+            pool.submit(_fetch_one_tile, client, tx, ty, zoom): (tx - x0, ty - y0)
             for tx, ty in tile_list
         }
         for fut in as_completed(futs):
             cx, ry = futs[fut]
             try:
                 canvas.paste(fut.result(), (cx * TILE_PX, ry * TILE_PX))
+                loaded += 1
             except Exception as exc:
                 logger.warning("Tile (%d,%d) failed: %s", cx + x0, ry + y0, exc)
+    if not loaded:
+        raise RuntimeError("OpenStreetMap background is temporarily unavailable.")
+    if loaded < len(tile_list):
+        canvas.info["partial_basemap"] = True
     lat_nw, lon_nw = _tile_nw(x0,     y0,     zoom)
     lat_se, lon_se = _tile_nw(x1 + 1, y1 + 1, zoom)
     return canvas, (lon_nw, lon_se, lat_se, lat_nw)
@@ -149,7 +221,7 @@ def _np_dt_to_iso(t) -> str:
     try:
         ts_s = int(np.datetime64(t, "s").astype("int64"))
         dt = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(seconds=ts_s)
-        return dt.strftime("%Y-%m-%dT%H:%M:00Z")
+        return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
     except Exception:
         return ""
 
@@ -159,7 +231,7 @@ def _dt_to_label(dt: datetime) -> str:
 
 
 def _dt_to_iso(dt: datetime) -> str:
-    return dt.strftime("%Y-%m-%dT%H:%M:00Z")
+    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 # ── GRIB source routing ────────────────────────────────────────────────────────
@@ -233,25 +305,32 @@ def _clip_and_pack(
     lats = lats_all[lat_idx]
     lons = lons_all[lon_idx]
 
-    # ── time axis (still lazy) ────────────────────────────────────────────────
-    if "time" in u_da.dims and u_da.time.size > 1:
-        t_vals = u_da.time.values[:max_hours]
-    elif hasattr(u_da, "valid_time"):
-        t_vals = np.atleast_1d(u_da.valid_time.values)[:max_hours]
-    else:
-        t_vals = np.array([])
+    # cfgrib's time is the model initialization, while valid_time is the
+    # forecast step's clock time. Other providers expose only a time axis.
+    spatial_dims = (*u_da.latitude.dims, *u_da.longitude.dims)
+    time_dims = tuple(dim for dim in u_da.dims if dim not in spatial_dims)
+    time_coord = next((u_da.coords[name] for name in ("valid_time", "time")
+                       if name in u_da.coords and set(u_da.coords[name].dims) == set(time_dims)), None)
+    time_count = math.prod(u_da.sizes[dim] for dim in time_dims)
+    time_idx = np.arange(min(time_count, max_hours))
+    t_vals = np.array([])
+    if time_coord is not None:
+        native_times = np.asarray(time_coord.transpose(*time_dims).values, dtype="datetime64[ns]").reshape(-1)
+        valid_idx = np.flatnonzero(~np.isnat(native_times))
+        if not valid_idx.size:
+            raise ValueError("GRIB contains no valid forecast timestamps.")
+        horizon = native_times[valid_idx].min() + np.timedelta64(max_hours, "h")
+        time_idx = valid_idx[native_times[valid_idx] <= horizon]
+        time_idx = time_idx[np.argsort(native_times[time_idx], kind="stable")]
+        t_vals = native_times[time_idx]
 
     # ── load + clip: one variable at a time, free full array immediately ──────
     # Peak memory = one full variable array + one clipped array (not 2× full).
     # We do NOT call sortby() — that materialises a sorted copy of everything.
     def _materialise(da) -> np.ndarray:
-        raw = np.array(da.values, dtype=float)        # full grid, all timesteps
-        if raw.ndim == 2:
-            raw = raw[np.newaxis]
-        raw = raw[:max_hours]
-        clipped = raw[np.ix_(np.arange(raw.shape[0]), lat_idx, lon_idx)]
-        del raw
-        return clipped
+        raw = np.asarray(da.transpose(*time_dims, *spatial_dims).values, dtype=float)
+        raw = raw.reshape(time_count, len(lats_all), len(lons_all))
+        return raw[np.ix_(time_idx, lat_idx, lon_idx)]
 
     u_arr = _materialise(u_da);  u_da = None
     v_arr = _materialise(v_da);  v_da = None
@@ -1075,6 +1154,13 @@ def _render_frame(
             bbox=dict(boxstyle="round,pad=0.35", facecolor="white",
                       edgecolor="none", alpha=0.82))
 
+    map_credit = "© OpenStreetMap contributors · openstreetmap.org/copyright"
+    if basemap.info.get("partial_basemap"):
+        map_credit += "\nSome background tiles are unavailable"
+    ax.text(0.014, 0.025, map_credit, transform=ax.transAxes,
+            fontsize=8, color="#334155", va="bottom", ha="left", zorder=7,
+            bbox=dict(boxstyle="round,pad=0.28", facecolor="white", edgecolor="none", alpha=0.85))
+
     # ── 6. Inset colorbar (bottom-right overlay, on its own white panel) ──────
     from matplotlib.patches import FancyBboxPatch  # noqa: PLC0415
     panel = FancyBboxPatch(
@@ -1133,17 +1219,13 @@ def _filter_by_range(
     if not start_iso and not end_iso:
         return times_utc, labels, u_arr, v_arr
 
-    def parse_time(value: str) -> datetime:
-        parsed = datetime.fromisoformat(value)
-        return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
-
-    start_dt = parse_time(start_iso) if start_iso else None
-    end_dt = parse_time(end_iso) if end_iso else None
+    start_dt = _parse_frame_time(start_iso) if start_iso else None
+    end_dt = _parse_frame_time(end_iso) if end_iso else None
     keep = []
     for i, t in enumerate(times_utc):
         if not t:
             continue
-        dt = parse_time(t)
+        dt = _parse_frame_time(t)
         if start_dt and dt < start_dt:
             continue
         if end_dt and dt > end_dt:
@@ -1157,6 +1239,27 @@ def _filter_by_range(
         u_arr[keep],
         v_arr[keep],
     )
+
+
+def _parse_frame_time(value: str) -> datetime:
+    parsed = datetime.fromisoformat(value)
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def _step_frame_indices(times_utc: list[str], step_hours: int):
+    if not any(times_utc):
+        yield from range(0, len(times_utc), step_hours)
+        return
+
+    step = timedelta(hours=step_hours)
+    next_at = None
+    for index, value in enumerate(times_utc):
+        if not value:
+            continue
+        stamp = _parse_frame_time(value)
+        if next_at is None or stamp >= next_at:
+            yield index
+            next_at = stamp + step
 
 
 def generate_wind_gif(
@@ -1253,9 +1356,8 @@ def generate_wind_frames(
     FRAME_H_PX   = 680
 
     result: list[dict] = []
-    for t_idx, (label, time_utc) in enumerate(zip(labels, times_utc)):
-        if t_idx % max(1, step_hours) != 0:
-            continue
+    for t_idx in _step_frame_indices(times_utc, max(1, step_hours)):
+        label, time_utc = labels[t_idx], times_utc[t_idx]
         img = _render_frame(
             lats, lons,
             u_arr[t_idx], v_arr[t_idx],

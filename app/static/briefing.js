@@ -1,6 +1,6 @@
 ﻿/* briefing.js  -  Weather Briefing tab
  * Reuses forecastData + helpers from forecast.js:
- *   MS_TO_KT, FC_COLORS, modelColor, computeEnsembleStats, windSpeedColor,
+ *   MS_TO_KT, FC_COLORS, modelColor, computeEnsembleStats, ensembleWindTraces, windSpeedColor,
  *   LIGHT_LAYOUT, LIGHT_XAXIS, LIGHT_YAXIS, currentLatLon, forecastHoursAhead,
  *   _winnerModelId, _biasWsMs, _selectedModels, _correctedOnly
  */
@@ -73,6 +73,15 @@ function allPointText(vals, fmt = v => String(v)) {
 function bfGetActiveModel() {
   const sel = document.getElementById('bfModelOverride');
   return (sel && sel.value) ? sel.value : (_winnerModelId || null);
+}
+
+function bfNativeWindmapModel() {
+  const active = bfGetActiveModel();
+  if (!bfRegionIsRio() || active?.startsWith('upload_')) return active || 'harmonie_nl';
+  const override = document.getElementById('bfModelOverride')?.value;
+  if (override && override !== 'wrf_rio') return null;
+  const wrf = forecastData?.models?.find(model => model.model_id === 'wrf_rio');
+  return wrf?.native_grib_id ? `wrf_grib_${wrf.native_grib_id}` : null;
 }
 
 function bfGetActiveBias() {
@@ -282,13 +291,8 @@ function renderBriefingEnsembleCharts(force) {
         opacity: 0.85,
       });
     });
-    const stats = computeEnsembleStats(filteredSelected);
-    const statTimes = stats.times;
-    const upper = stats.means.map((m, i) => +(m + stats.stds[i]).toFixed(2));
-    const lower = stats.means.map((m, i) => +(m - stats.stds[i]).toFixed(2));
-    traces.push({ x: statTimes, y: upper, type: 'scatter', mode: 'lines', line: { width: 0 }, showlegend: false, hoverinfo: 'skip' });
-    traces.push({ x: statTimes, y: lower, name: '+/-1 sigma', type: 'scatter', mode: 'lines', fill: 'tonexty', fillcolor: 'rgba(20,184,166,0.18)', line: { width: 0 }, hoverinfo: 'skip' });
-    traces.push({ x: statTimes, y: stats.means, name: 'Ensemble mean', type: 'scatter', mode: 'lines', line: { color: '#000', width: 2, dash: 'dash' } });
+    const operational = filteredSelected.filter(series => !series.comparison_only);
+    if (operational.length > 1) traces.push(...ensembleWindTraces(computeEnsembleStats(operational)));
     appTime.plot(twsDiv, traces, {
       ...LIGHT_LAYOUT,
       height: 370,
@@ -1180,7 +1184,11 @@ function bfConfidenceAuto() {
       parts.push(`EPS TWD spread ±${Math.round(meanW / 2)}°`);
     }
   }
-  const models = (forecastData?.models || []).filter(m => Array.isArray(m.hours) && m.hours.length);
+  const checkedModels = bfGetCheckedModels();
+  const models = (forecastData?.models || []).filter(m =>
+    !m.comparison_only && Array.isArray(m.hours) && m.hours.length &&
+    (!checkedModels || checkedModels.has(m.model_id))
+  );
   if (models.length >= 2) {
     const stats = computeEnsembleStats(models.map(m => ({ ...m, hours: bfFilterHours(m.hours) })));
     const sigmas = stats.stds.filter(v => v != null);
@@ -1188,7 +1196,7 @@ function bfConfidenceAuto() {
       const meanSigma = sigmas.reduce((a, v) => a + v, 0) / sigmas.length;
       score += meanSigma < 1.5 ? 2 : meanSigma > 3 ? 0 : 1;
       n++;
-      parts.push(`model sigma ${meanSigma.toFixed(1)} kn (${models.length} models)`);
+      parts.push(`model sigma ${meanSigma.toFixed(1)} kn`);
     }
   }
   if (!n) return null;
@@ -1878,7 +1886,8 @@ document.getElementById('bfWindmapBtn')?.addEventListener('click', async () => {
   // so a past startTime would filter out all frames.
   const gifStartIso = (startTime && bfParseUtc(startTime) > now) ? startTime : '';
   const gifEndIso   = endTime || '';
-  const gifModel = bfGetActiveModel() || 'harmonie_nl';
+  const gifModel = bfNativeWindmapModel();
+  if (!gifModel) return;
 
   btn.disabled = true;
   const orig = btn.textContent;
@@ -1913,21 +1922,24 @@ let _bfWindmapFramesCache = null;  // { lat, lon, hours, step, model, frames }
 const _bfUploadedGribs = [];       // { model_id, filename } — survives dropdown resets
 
 function bfSyncNativeMapOptions() {
-  const unavailable = bfRegionIsRio() && !bfGetActiveModel()?.startsWith('upload_');
+  const unavailable = !bfNativeWindmapModel();
   const hint = document.getElementById('bfWindmapAvailability');
   if (hint) hint.hidden = !unavailable;
+  const upload = document.getElementById('bfPushWrfBtn');
+  if (upload) upload.hidden = !bfRegionIsRio();
   for (const id of ['bfWindmapBtn', 'bfIncludeWindmaps', 'bfWindmapStep']) {
     const control = document.getElementById(id);
     if (control) control.disabled = unavailable;
   }
-  if (unavailable) document.getElementById('bfWindmapsPanel').style.display = 'none';
+  const panel = document.getElementById('bfWindmapsPanel');
+  if (unavailable && panel) panel.style.display = 'none';
 }
 
 function bfCachedWindmapFrames() {
   const cache = _bfWindmapFramesCache;
   const pos = currentLatLon();
   return cache && pos && cache.lat === pos.lat && cache.lon === pos.lon &&
-    cache.model === (bfGetActiveModel() || 'harmonie_nl') ? cache.frames : [];
+    cache.model === bfNativeWindmapModel() ? cache.frames : [];
 }
 
 async function bfFetchAndRenderWindmaps() {
@@ -1941,6 +1953,8 @@ async function bfFetchAndRenderWindmaps() {
 
   const pos = currentLatLon();
   if (!pos) { panel.style.display = 'none'; return; }
+  const gifModel = bfNativeWindmapModel();
+  if (!gifModel) { panel.style.display = 'none'; return; }
 
   const { startTime, endTime } = bfGetRangeTimes();
   const hoursDefault = forecastHoursAhead();
@@ -1950,7 +1964,7 @@ async function bfFetchAndRenderWindmaps() {
   const framesStartIso = (startTime && bfParseUtc(startTime) > now) ? startTime : '';
   const framesEndIso   = endTime || '';
   const step     = parseInt(document.getElementById('bfWindmapStep')?.value || '3', 10);
-  const gifModel = bfGetActiveModel() || 'harmonie_nl';
+  const source = gifModel.startsWith('wrf_grib_') ? 'WRF · ' : '';
 
   if (
     _bfWindmapFramesCache &&
@@ -1963,6 +1977,7 @@ async function bfFetchAndRenderWindmaps() {
     _bfWindmapFramesCache.framesEndIso   === framesEndIso
   ) {
     _bfRenderWindmapFrames(_bfWindmapFramesCache.frames);
+    if (metaEl) metaEl.textContent = `— ${source}${_bfWindmapFramesCache.frames.length} frames`;
     return;
   }
 
@@ -1978,12 +1993,13 @@ async function bfFetchAndRenderWindmaps() {
     if (!resp.ok) throw new Error(await resp.text() || `HTTP ${resp.status}`);
     const data = await resp.json();
     const selected = currentLatLon();
-    if (selected?.lat !== pos.lat || selected?.lon !== pos.lon || (bfGetActiveModel() || 'harmonie_nl') !== gifModel) return;
+    if (selected?.lat !== pos.lat || selected?.lon !== pos.lon || bfNativeWindmapModel() !== gifModel) return;
     _bfWindmapFramesCache = { lat: pos.lat, lon: pos.lon, hours, step, model: gifModel, framesStartIso, framesEndIso, frames: data.frames };
     _bfRenderWindmapFrames(data.frames);
-    if (metaEl) metaEl.textContent = `— ${data.frames.length} frames`;
+    if (metaEl) metaEl.textContent = `— ${source}${data.frames.length} frames`;
   } catch (err) {
-    grid.innerHTML = `<p style=”color:#dc2626;padding:8px”>Failed: ${err.message}</p>`;
+    if (bfNativeWindmapModel() !== gifModel) return;
+    grid.textContent = `Wind maps unavailable: ${err.message}`;
     if (metaEl) metaEl.textContent = '— unavailable';
   }
 }
@@ -2038,6 +2054,52 @@ document.getElementById('bfIncludeEnsemble')?.addEventListener('change', () => {
 });
 
 // ── GRIB import ────────────────────────────────────────────────────────────────
+const bfPushWrfDialog = document.getElementById('bfPushWrfDialog');
+const bfPushWrfForm = document.getElementById('bfPushWrfForm');
+
+document.getElementById('bfPushWrfBtn')?.addEventListener('click', () => {
+  document.getElementById('bfPushWrfStatus').textContent = '';
+  bfPushWrfDialog.showModal();
+});
+document.getElementById('bfPushWrfClose')?.addEventListener('click', () => bfPushWrfDialog.close());
+bfPushWrfDialog?.addEventListener('close', () => bfPushWrfForm.reset());
+
+bfPushWrfForm?.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const file = document.getElementById('bfPushWrfFile').files[0];
+  const token = document.getElementById('bfPushWrfToken');
+  const status = document.getElementById('bfPushWrfStatus');
+  const submit = document.getElementById('bfPushWrfSubmit');
+  if (!file || !token.value || submit.disabled) return;
+  const form = new FormData();
+  form.append('file', file);
+  submit.disabled = true;
+  status.textContent = 'Uploading…';
+  try {
+    const response = await fetch('/api/forecasts/push-grib', {
+      method: 'POST', headers: { 'X-Ingest-Token': token.value }, body: form,
+    });
+    const archive = await response.json().catch(() => null);
+    if (!response.ok) throw new Error(archive?.detail || `HTTP ${response.status}`);
+    bfPushWrfDialog.close();
+    const result = document.getElementById('bfPushWrfResult');
+    result.textContent = `Archived ${archive.filename}`;
+    result.hidden = false;
+    if (bfRegionIsRio()) {
+      _bfWindmapFramesCache = null;
+      await loadForecast();
+      if (bfNativeWindmapModel() && document.getElementById('bfIncludeWindmaps')?.checked) {
+        bfFetchAndRenderWindmaps();
+      }
+    }
+  } catch (err) {
+    token.value = '';
+    status.textContent = err.message;
+  } finally {
+    submit.disabled = false;
+  }
+});
+
 document.getElementById('bfImportGribBtn')?.addEventListener('click', () => {
   document.getElementById('bfGribFileInput')?.click();
 });
