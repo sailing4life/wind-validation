@@ -15,8 +15,17 @@ from app.observation_broker import ObservationBroker
 def test_station_history_uses_only_exact_causal_archives(monkeypatch):
     hour = datetime(2026, 11, 29, 10, tzinfo=UTC)
     obs_time = hour - timedelta(minutes=10)
+    wrf_time = hour + timedelta(minutes=30)
+    now = hour + timedelta(minutes=45)
     prior_run = hour - timedelta(hours=3)
     coords = rio_buoys.RIO_WIND_STATIONS["RJ-4"]
+
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return now.astimezone(tz)
+
+    monkeypatch.setattr(main, "datetime", FixedClock)
 
     def row(model, time, speed, *, point=coords, run=prior_run, fetched=prior_run, provenance="source"):
         return ForecastValue(
@@ -32,6 +41,10 @@ def test_station_history_uses_only_exact_causal_archives(monkeypatch):
         row("ecmwf_global", hour, 10, point=(coords[0] + 0.0001, coords[1])),
         row("ecmwf_global", hour - timedelta(hours=1), 11),
         row("icon_global", hour, 12, provenance="fetched_snapshot", fetched=None),
+        row("wrf_333m", wrf_time, 13),
+        row("wrf_333m", wrf_time, 14, run=hour, fetched=now),
+        row("wrf_333m", wrf_time, 15, run=hour, point=(coords[0] + 0.0001, coords[1])),
+        row("wrf_rio", wrf_time, 16),
     ]))
     monkeypatch.setattr(main, "store", store)
 
@@ -48,9 +61,12 @@ def test_station_history_uses_only_exact_causal_archives(monkeypatch):
     point, = response.json()["points"]
     assert datetime.fromisoformat(point.pop("time_utc")) == obs_time
     assert point == {"gfs_global": 6.0, "model_wd_deg": {"gfs_global": 0.0}}
+    native, = response.json()["native_wrf_points"]
+    assert datetime.fromisoformat(native.pop("time_utc")) == wrf_time
+    assert native == {"wrf_333m": 13.0, "wrf_rio": 16.0, "model_wd_deg": {"wrf_333m": 0.0, "wrf_rio": 0.0}}
     models, start, end, lat, lon = store.load_forecasts.call_args.args
     assert {"gfs_global", "icon_global", "ecmwf_global"} <= set(models)
-    assert (start, end, lat, lon) == (hour, hour, *coords)
+    assert (start, end, lat, lon) == (obs_time, now, *coords)
     assert store.load_forecasts.call_args.kwargs == {"radius_km": 0, "limit": 4096}
     assert client.get("/api/rio/station-history/SANTA-CRUZ").json() == {"points": []}
     assert client.get("/api/rio/station-history/RJ-3").status_code == 404

@@ -1,6 +1,7 @@
 /* Overview drilldowns and a single selected forecast chart surface. */
 let forecastWorkspaceView = 'overview';
 let forecastDetailStation = null;
+const stationWindModelLabels = {wrf_rio: 'WRF 1 km', wrf_333m: 'WRF 333 m'};
 
 function selectForecastView(name) {
   forecastWorkspaceView = name;
@@ -99,7 +100,7 @@ function forecastStationModels(series, preferred) {
     }
   }
   const select = document.getElementById('fcDetailModel');
-  select.replaceChildren(...[...ids].map(id => new Option(id, id)));
+  select.replaceChildren(...[...ids].map(id => new Option(stationWindModelLabels[id] || id, id)));
   if (ids.has(preferred)) select.value = preferred;
   document.getElementById('fcDetailModelLabel').hidden = !ids.size;
 }
@@ -116,7 +117,7 @@ async function openForecastStation(stationId, detail = {}) {
   const liveHours = new Set(live.map(hour));
   const observations = [...series.filter(point => !liveHours.has(hour(point))), ...live]
     .sort((a, b) => Date.parse(a.time_utc) - Date.parse(b.time_utc));
-  const history = {series, observations, loading: !!detail.archive, failed: false};
+  const history = {series, observations, nativeWrfSeries: [], loading: !!detail.archive, failed: false};
   forecastDetailStation = history;
   openForecastDetail(detail.name || station?.name || stationId, 'Station history',
     'Latest 12 hours of available measured and forecast wind at this station. Times use the selected display zone.');
@@ -128,12 +129,13 @@ async function openForecastStation(stationId, detail = {}) {
     if (!response.ok) throw new Error('Station history unavailable');
     const result = await response.json();
     if (result.points?.length) history.series = result.points;
+    history.nativeWrfSeries = result.native_wrf_points || [];
   } catch {
     history.failed = true;
   }
   if (forecastDetailStation !== history || !document.getElementById('fcDetailDialog').open) return;
   history.loading = false;
-  forecastStationModels(history.series, document.getElementById('fcDetailModel').value || _winnerModelId);
+  forecastStationModels([...history.series, ...history.nativeWrfSeries], document.getElementById('fcDetailModel').value || _winnerModelId);
   renderForecastStation();
 }
 
@@ -146,14 +148,18 @@ function forecastStationHistoryWindow(series, observations) {
 
 function renderForecastStation() {
   if (!forecastDetailStation) return;
-  const {loading, failed} = forecastDetailStation;
-  const {series, observations} = forecastStationHistoryWindow(forecastDetailStation.series, forecastDetailStation.observations);
-  const model = document.getElementById('fcDetailModel').value;
+  const {loading, failed, nativeWrfSeries} = forecastDetailStation;
+  const select = document.getElementById('fcDetailModel');
+  const model = select.value;
+  const modelLabel = select.selectedOptions?.[0]?.textContent || model;
+  const modelSeries = nativeWrfSeries.some(point => Number.isFinite(point[model]))
+    ? nativeWrfSeries : forecastDetailStation.series;
+  const {series, observations} = forecastStationHistoryWindow(modelSeries, forecastDetailStation.observations);
   const speed = [forecastDetailTrace(observations, 'obs_ws_ms', 'Observed', '#15803d')];
   const direction = [forecastDetailTrace(observations, 'obs_wd_deg', 'Observed', '#15803d', true)];
   if (model) {
-    speed.push(forecastDetailTrace(series, model, model, '#2563eb', false, 'dash'));
-    direction.push(forecastDetailTrace(series, point => point.model_wd_deg?.[model], model, '#2563eb', true, 'dash'));
+    speed.push(forecastDetailTrace(series, model, modelLabel, '#2563eb', false, 'dash'));
+    direction.push(forecastDetailTrace(series, point => point.model_wd_deg?.[model], modelLabel, '#2563eb', true, 'dash'));
   }
   const hasModel = !!model && series.some(point => Number.isFinite(point[model]) || Number.isFinite(point.model_wd_deg?.[model]));
   const hasDirection = direction.some(trace => trace.y.some(Number.isFinite));

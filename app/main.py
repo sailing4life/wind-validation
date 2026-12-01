@@ -104,6 +104,7 @@ async def lifespan(_: FastAPI):
 
 async def _refresh_in_background() -> None:
     # Serve persisted snapshots immediately, including during a slow first fetch.
+    await asyncio.to_thread(_backfill_wrf_points)
     try:
         await asyncio.to_thread(ingestion_service.refresh)
     except Exception:
@@ -239,9 +240,61 @@ def push_wrf_grib(
     except OSError as exc:
         logger.exception("Could not store the native WRF GRIB")
         raise HTTPException(status_code=503, detail="The WRF file archive is unavailable") from exc
-    if store.enabled and datetime.fromisoformat(archive["last_valid_time_utc"]) >= datetime.now(UTC):
-        background_tasks.add_task(_refresh_wrf_locations, archive["coverage_bbox"])
+    if store.enabled:
+        try:
+            _archive_wrf_points(archive, _wrf_archive_coords())
+        except Exception as exc:
+            logger.exception("Could not archive WRF points for %s", archive["run_id"])
+            raise HTTPException(status_code=503, detail="GRIB retained. Retry the upload to archive its forecast points.") from exc
+        if datetime.fromisoformat(archive["last_valid_time_utc"]) >= datetime.now(UTC):
+            background_tasks.add_task(_refresh_wrf_locations, archive["coverage_bbox"])
     return archive
+
+
+def _wrf_archive_coords() -> set[tuple[float, float]]:
+    from .adapters import RIO_METAR_STATIONS
+    from .rio_buoys import RIO_WIND_STATIONS
+
+    coords = set(RIO_WIND_STATIONS.values())
+    coords.update((station.lat, station.lon) for station in RIO_METAR_STATIONS)
+    coords.update((location["lat"], location["lon"]) for location in store.list_locations()
+                  if is_rio_bay(location["lat"], location["lon"]))
+    return coords
+
+
+def _archive_wrf_points(archive: dict, coords: set[tuple[float, float]]) -> None:
+    from .wrf_archive import sample_wrf_grib
+
+    rows = sample_wrf_grib(
+        WRF_GRIB_DIR, archive["run_id"], sorted(coords),
+        datetime.fromisoformat(archive["first_valid_time_utc"]),
+        datetime.fromisoformat(archive["last_valid_time_utc"]),
+    )
+    store.save_forecasts(rows, raise_on_error=True)
+    if rows:
+        logger.info("Archived %d WRF forecast points for %s run %s", len(rows), archive["model_id"], archive["run_time_utc"])
+
+
+def _backfill_wrf_points() -> None:
+    if not store.enabled:
+        return
+    try:
+        from .wrf_archive import list_wrf_gribs
+
+        cutoff = datetime.now(UTC) - timedelta(hours=DEFAULT_ANALYSIS_HISTORY_HOURS)
+        archives = [run for run in list_wrf_gribs(WRF_GRIB_DIR)
+                    if datetime.fromisoformat(run["last_valid_time_utc"]) >= cutoff]
+        if not archives:
+            return
+        coords = _wrf_archive_coords()
+        # If two distinct files share a cycle, prefer the earliest availability.
+        for archive in reversed(archives):
+            try:
+                _archive_wrf_points(archive, coords)
+            except Exception:
+                logger.exception("Could not backfill WRF points for %s", archive["run_id"])
+    except Exception:
+        logger.exception("Could not backfill the WRF point archive")
 
 
 def _refresh_wrf_locations(bbox: dict[str, float]) -> None:
@@ -280,11 +333,10 @@ async def rio_station_history(station_id: str) -> dict:
         return {"points": []}
     coastal = await rio_buoys()
     station = next((entry for entry in coastal["buoys"] if entry["id"] == station_id), {})
-    points = await asyncio.to_thread(
+    return await asyncio.to_thread(
         archived_model_history, store, repo.models, RIO_WIND_STATIONS[station_id],
-        station.get("wind_history", []),
+        station.get("wind_history", []), datetime.now(UTC),
     )
-    return {"points": points}
 
 
 @app.get("/api/locations")

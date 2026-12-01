@@ -107,7 +107,7 @@ class PostgresStore:
         except Exception:
             logger.exception("Could not archive observations")
 
-    def save_forecasts(self, rows: Iterable[ForecastValue]) -> None:
+    def save_forecasts(self, rows: Iterable[ForecastValue], *, raise_on_error: bool = False) -> None:
         rows = list(rows)
         if not self.enabled or not rows:
             return
@@ -122,6 +122,8 @@ class PostgresStore:
                     ON CONFLICT (model_id, run_time_utc, valid_time_utc, lat, lon) DO NOTHING
                 """, values)
         except Exception:
+            if raise_on_error:
+                raise
             logger.exception("Could not archive forecast runs")
 
     def save_forecast_observation_pairs(self, rows: Iterable[dict]) -> None:
