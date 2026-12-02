@@ -23,7 +23,7 @@ NOW = datetime(2026, 12, 7, 15, tzinfo=UTC)
 def test_global_rio_models_preserve_european_choices():
     catalog = default_model_catalog()
     for lat, lon, expected in (
-        (*RIO, {"gfs_global", "icon_global", "wrf_rio", "wrf_333m", "wrf_3km", "fuxicfd_rio", "ecmwf_global"}),
+        (*RIO, {"gfs_global", "icon_global", "wrf_rio", "wrf_333m", "fuxicfd_rio", "ecmwf_global"}),
         (52.0, 5.0, None),
     ):
         models, _ = select_candidate_models(
@@ -223,7 +223,7 @@ def test_rio_experimental_pair_requires_collocation_and_operational_availability
     assert nearest_forecast([late, unknown, distant], *RIO, not_after=NOW) is None
 
 
-def test_late_rio_imports_are_visible_but_not_operational_evidence(monkeypatch):
+def test_late_fuxi_is_visible_but_retired_wrf_is_omitted(monkeypatch):
     class FixedClock(datetime):
         @classmethod
         def now(cls, tz=None):
@@ -256,21 +256,21 @@ def test_late_rio_imports_are_visible_but_not_operational_evidence(monkeypatch):
     service = ValidationService(InMemoryRepository(), broker, adapter, Settings(), store=store)
     validation = service.validate_point(*RIO, 6, 50, fetch_historical_forecasts=False)
     assert validation["winner_model_id"] is None
-    for model_id in ids:
-        model = next(item for item in validation["models"] if item["model_id"] == model_id)
-        assert model["status"] == "comparison_only"
-        assert model["n_samples"] == 0 and model["vector_rmse_uv"] is None
-        series = next(item for item in validation["time_series"] if item["model_id"] == model_id)
-        assert series["comparison_only"] and series["retrospective"]
-        assert next(row for row in series["points"] if row["time_utc"] == earlier)["model_ws_ms"] == 5
+    for field in ("models", "time_series"):
+        assert "wrf_3km" not in {item["model_id"] for item in validation[field]}
+    model = next(item for item in validation["models"] if item["model_id"] == "fuxicfd_rio")
+    assert model["status"] == "comparison_only"
+    assert model["n_samples"] == 0 and model["vector_rmse_uv"] is None
+    series = next(item for item in validation["time_series"] if item["model_id"] == "fuxicfd_rio")
+    assert series["comparison_only"] and series["retrospective"]
+    assert next(row for row in series["points"] if row["time_utc"] == earlier)["model_ws_ms"] == 5
     store.save_forecast_observation_pairs.assert_not_called()
 
     response = ForecastResponse.model_validate(service.forecast_point(*RIO, "", 0, validation["query_id"], 24))
     assert response.blend is None
     assert "wrf_3km" not in {model.model_id for model in response.models}
     assert set(response.calibration["weights"]).isdisjoint(ids)
-    assert {model.model_id for model in response.imported_comparisons} == set(ids)
-    for model in response.imported_comparisons:
-        assert model.comparison_only and model.retrospective
-        assert model.run_time_utc == run and model.fetched_at_utc == imported
-        assert [hour.time_utc for hour in model.hours] == [earlier, NOW]
+    model, = response.imported_comparisons
+    assert model.model_id == "fuxicfd_rio" and model.comparison_only and model.retrospective
+    assert model.run_time_utc == run and model.fetched_at_utc == imported
+    assert [hour.time_utc for hour in model.hours] == [earlier, NOW]

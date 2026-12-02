@@ -20,7 +20,7 @@ from fastapi import BackgroundTasks, Body, FastAPI, File, Header, HTTPException,
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from .catalog import NATIVE_WRF_MODEL_IDS, RIO_PUSH_MODEL_IDS, WRF_1KM_ID, catalog_as_dict
+from .catalog import NATIVE_WRF_MODEL_IDS, RETIRED_WRF_3KM_ID, RIO_PUSH_MODEL_IDS, WRF_1KM_ID, catalog_as_dict
 from .config import SETTINGS
 from .domain import ForecastValue
 from .forecast_broker import ForecastBroker
@@ -210,6 +210,8 @@ def _require_ingest_token(provided: str) -> None:
 async def push_forecasts(payload: ForecastPushRequest, x_ingest_token: str = Header(default="")) -> dict:
     """Ingest externally computed point forecasts into the durable archive."""
     _require_ingest_token(x_ingest_token)
+    if payload.model_id == RETIRED_WRF_3KM_ID:
+        raise HTTPException(status_code=410, detail="WRF 3 km has been retired from SSL Rio.")
     if not store.enabled:
         raise HTTPException(status_code=503, detail="Forecast archive requires a configured DATABASE_URL")
     fetched_at = datetime.now(UTC) if payload.model_id in RIO_PUSH_MODEL_IDS else None

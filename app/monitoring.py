@@ -6,7 +6,7 @@ import logging
 import threading
 from datetime import date, datetime, timedelta, timezone
 
-from .catalog import select_candidate_models
+from .catalog import RETIRED_WRF_3KM_ID, select_candidate_models
 
 logger = logging.getLogger("wind_validation.monitoring")
 UTC = timezone.utc
@@ -63,6 +63,25 @@ def compare_forecasts(previous: dict | None, current: dict, now: datetime) -> di
             "current_computed_at_utc": current["computed_at_utc"], "models": changes}
 
 
+def _strip_retired_wrf(snapshot: dict) -> None:
+    """Hide the retired comparison in a decoded snapshot from an older deployment."""
+    for section_name, model_fields in (
+        ("forecast", ("models", "imported_comparisons")),
+        ("validation", ("models", "grib_points", "time_series")),
+        ("run_comparison", ("models",)),
+    ):
+        section = snapshot.get(section_name)
+        if not section:
+            continue
+        for field in model_fields:
+            if field in section:
+                section[field] = [row for row in section[field] if row["model_id"] != RETIRED_WRF_3KM_ID]
+        for station in section.get("station_series", []):
+            for point in station["points"]:
+                point.pop(RETIRED_WRF_3KM_ID, None)
+                point.get("model_wd_deg", {}).pop(RETIRED_WRF_3KM_ID, None)
+
+
 class LocationMonitoringService:
     def __init__(
         self, repo, forecast_broker, observation_broker, validation_service, store, *,
@@ -86,6 +105,7 @@ class LocationMonitoringService:
             "status": "error" if location_id in self._errors else "pending",
             "computed_at_utc": None, "validation": None, "forecast": None, "run_comparison": None,
         }
+        _strip_retired_wrf(result)
         result["location"] = location
         if location_id in self._errors:
             result["last_error"] = self._errors[location_id]

@@ -54,6 +54,38 @@ class MemoryStore:
         self.snapshots[ident]["last_error"] = message
 
 
+def test_snapshot_hides_retired_wrf_from_old_model_and_station_series():
+    store = MemoryStore()
+    store.locations[0].update(name="SSL Rio", lat=-22.93, lon=-43.16)
+    retired = {"model_id": "wrf_3km"}
+    fuxi = {"model_id": "fuxicfd_rio"}
+    native = {"model_id": "wrf_rio"}
+    station_series = [{"station_id": "RJ-4", "points": [
+        {"wrf_3km": 7, "wrf_rio": 6, "obs_ws_ms": 5, "model_wd_deg": {"wrf_3km": 80, "wrf_rio": 90}},
+    ]}]
+    old = {
+        "status": "ready",
+        "forecast": {"models": [native], "imported_comparisons": [retired, fuxi], "station_series": station_series},
+        "validation": {"models": [native, retired, fuxi], "time_series": [native, retired],
+                       "grib_points": [native, retired], "station_series": station_series},
+        "run_comparison": {"models": [native]},
+    }
+    store.save_location_snapshot(1, old)
+    snapshot = LocationMonitoringService(None, None, None, None, store).snapshot(1)
+
+    assert snapshot["status"] == "ready"
+    assert snapshot["forecast"]["models"] == [native]
+    assert snapshot["forecast"]["imported_comparisons"] == [fuxi]
+    assert snapshot["validation"]["models"] == [native, fuxi]
+    assert snapshot["validation"]["time_series"] == snapshot["validation"]["grib_points"] == [native]
+    assert snapshot["run_comparison"]["models"] == [native]
+    for section in ("forecast", "validation"):
+        assert snapshot[section]["station_series"][0]["points"] == [
+            {"wrf_rio": 6, "obs_ws_ms": 5, "model_wd_deg": {"wrf_rio": 90}},
+        ]
+    assert store.read_location_snapshot(1) == old
+
+
 def test_monitoring_archives_pin_and_discovered_stations_before_validation_and_keeps_last_good():
     store = MemoryStore()
     station = Station("dynamic", "test", "NL", 52.4, 5.1)
