@@ -5,7 +5,7 @@ const stationWindModelLabels = {wrf_rio: 'WRF 1 km', wrf_333m: 'WRF 333 m'};
 
 const forecastViewText = {
   best: ['Wind forecast', ''],
-  uncertainty: ['Ensemble', 'ICON-EPS wind speed and direction spread for this location.'],
+  uncertainty: ['Ensemble', 'ICON-EPS distributions. Boxes show P25–P75, the centre line is the median, and whiskers show P10–P90.'],
   upperair: ['Upper air', 'Compare surface wind with the wind at 925 hPa.'],
   weather: ['Weather', 'Temperature and hourly rainfall from the loaded models.'],
   table: ['Hourly table', 'Wind, gusts and direction at the model times.'],
@@ -26,8 +26,9 @@ function renderForecastWorkspace() {
   const series = forecastData?.models;
   const ready = !!series?.some(model => model.hours?.length);
   document.getElementById('fcChartsEmpty').hidden = ready;
+  const {models, blend} = overviewVisibleWindSeries();
   document.getElementById('overviewForecastHeading').textContent =
-    view === 'best' && globalThis.rioRaceForecastContext?.(overviewSeries()).active ? 'Wind during the race' : forecastViewText[view][0];
+    view === 'best' && globalThis.rioRaceForecastContext?.([...models, blend]).active ? 'Wind during the race' : forecastViewText[view][0];
   const description = document.getElementById('fcChartDescription');
   description.textContent = forecastViewText[view][1];
   description.parentElement.hidden = !ready || !description.textContent;
@@ -35,10 +36,6 @@ function renderForecastWorkspace() {
     panel.hidden = panel.id === 'fcWeatherEmpty' || !ready || (panel.dataset.chartView !== view &&
       !(panel.dataset.chartView === 'extras' && ['uncertainty', 'upperair'].includes(view)));
   });
-  const compare = document.getElementById('fcCompare');
-  compare.hidden = view !== 'best' || !ready;
-  compare.setAttribute('aria-pressed', String(overviewCompare));
-  document.getElementById('fcCompareOptions').hidden = !overviewCompare;
   if (document.getElementById('fcSourceDialog').open) renderForecastSourceDialog();
   if (!ready || !document.getElementById('tab-forecast').classList.contains('active')) return;
   if (view === 'best') renderBestForecastChart();
@@ -133,6 +130,12 @@ async function openForecastStation(stationId, detail = {}) {
     if (!response.ok) throw new Error('Station history unavailable');
     const result = await response.json();
     if (result.points?.length) history.series = result.points;
+    if (result.observations?.length) {
+      const archivedHours = new Set(result.observations.map(hour));
+      history.observations = [
+        ...history.observations.filter(point => !archivedHours.has(hour(point))), ...result.observations,
+      ].sort((a, b) => Date.parse(a.time_utc) - Date.parse(b.time_utc));
+    }
     history.nativeWrfSeries = result.native_wrf_points || [];
   } catch {
     history.failed = true;

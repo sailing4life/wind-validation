@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from threading import Lock
 
-from .adapters import BaseSourceAdapter, BrightSkyAdapter, IsdAdapter, ItalyRegionalAdapter, KnmiAdapter, MetarAdapter, MeteoFranceAdapter, RIO_METAR_STATIONS, SocibPalmaAdapter
+from .adapters import BaseSourceAdapter, BrightSkyAdapter, IsdAdapter, ItalyRegionalAdapter, KnmiAdapter, MetarAdapter, MetarWindReport, MeteoFranceAdapter, RIO_METAR_STATIONS, SocibPalmaAdapter
 from .cache import TTLCache
 from .config import Settings
 from .dublin_bay_adapter import DublinBayBuoyAdapter
@@ -12,13 +12,15 @@ from .geo import haversine_km, is_rio_bay
 from .qc import qc_observations
 from .repositories import InMemoryRepository
 from .regional_adapters import ImgwAdapter, NdbcAdapter, RwsAdapter, SmhiAdapter, VivaAdapter
-from .rio_buoys import PORTOS_RIO_SOURCE, rio_calibration_observations, rio_calibration_stations
+from .rio_buoys import PORTOS_RIO_SOURCE, rio_calibration_observations, rio_calibration_stations, rio_wind_history
+from .storage import PostgresStore
 
 
 class ObservationBroker:
-    def __init__(self, repo: InMemoryRepository, settings: Settings) -> None:
+    def __init__(self, repo: InMemoryRepository, settings: Settings, store: PostgresStore | None = None) -> None:
         self.repo = repo
         self.settings = settings
+        self.store = store
         self._knmi = KnmiAdapter(settings)
         self._mf = MeteoFranceAdapter(settings)
         self._isd = IsdAdapter(settings)
@@ -34,7 +36,7 @@ class ObservationBroker:
         self._imgw = ImgwAdapter(settings)
         self._rio_now_lock = Lock()
         # One poll for both reference stations, shared across all Rio pins.
-        self._rio_now_cache: TTLCache[tuple[datetime, dict[str, list[Observation]]]] = TTLCache(300)
+        self._rio_now_cache: TTLCache[tuple[datetime, dict[str, list[MetarWindReport]]]] = TTLCache(300)
 
     def _source_order(self, country: str) -> list[BaseSourceAdapter]:
         if country == "BR":
@@ -85,8 +87,16 @@ class ObservationBroker:
             if source_rows:
                 rows.extend(source_rows)
                 provenance.append(adapter.source_name)
+        rio_airports = station_ids.intersection(station.station_id for station in RIO_METAR_STATIONS)
+        if country == "BR" and rio_airports and self.store and self.settings.live_observations_enabled:
+            archived = self.store.load_observations(rio_airports, start, end, source=self._metar.source_name)
+            seen = {(row.source, row.station_id, row.time_utc) for row in rows}
+            restored = [row for row in archived if (row.source, row.station_id, row.time_utc) not in seen]
+            rows.extend(restored)
+            if restored and self._metar.source_name not in provenance:
+                provenance.append(self._metar.source_name)
         if country == "BR" and self.settings.live_observations_enabled:
-            coastal = rio_calibration_observations(station_ids, start, end)
+            coastal = rio_calibration_observations(station_ids, start, end, self.store)
             if coastal:
                 rows.extend(coastal)
                 provenance.append(PORTOS_RIO_SOURCE)
@@ -94,6 +104,11 @@ class ObservationBroker:
         cleaned = qc_observations(rows, start, end)
         passed = [r for r in cleaned if r.qc_passed]
         return passed, provenance
+
+    def coastal_wind_history(
+        self, station_ids: set[str], start: datetime, end: datetime,
+    ) -> dict[str, list[dict]]:
+        return rio_wind_history(station_ids, start, end, self.store, refresh=False)
 
     def rio_now(self, lat: float, lon: float, radius_km: float) -> dict:
         """Latest airport wind readings, independent of the followed forecast schedule."""
@@ -103,11 +118,30 @@ class ObservationBroker:
                 checked_at = datetime.now(UTC)
                 start = checked_at - timedelta(hours=6)
                 station_ids = {station.station_id for station in RIO_METAR_STATIONS}
-                rows = self._metar.get_obs(self.repo, station_ids, start, checked_at)
-                history: dict[str, list[Observation]] = {}
-                for row in qc_observations(rows, start, checked_at):
-                    if row.qc_passed:
-                        history.setdefault(row.station_id, []).append(row)
+                reports = self._metar.get_wind_reports(station_ids, start, checked_at)
+                source = self._metar.source_name
+                # The actual METAR can give a measured speed with a variable
+                # bearing, or repeat the same rounded wind several hours in a
+                # row. Show these reports with their true times in the live view.
+                # Only archive validated wind vectors for scoring and tuning.
+                if self.store and self.settings.live_observations_enabled:
+                    archived = self.store.load_observations(station_ids, start, checked_at, source=source)
+                    stored = {
+                        (row.station_id, row.time_utc): MetarWindReport(
+                            row.station_id, row.time_utc, row.ws_ms, row.wd_deg, row.gust_ms,
+                        )
+                        for row in archived
+                    }
+                    vectors = [observation for row in reports if (observation := row.as_observation(source)) is not None]
+                    self.store.save_observations(
+                        row for row in qc_observations(vectors, start, checked_at)
+                        if row.qc_passed and (row.station_id, row.time_utc) not in stored
+                    )
+                    stored.update({(row.station_id, row.time_utc): row for row in reports})
+                    reports = list(stored.values())
+                history: dict[str, list[MetarWindReport]] = {}
+                for row in reports:
+                    history.setdefault(row.station_id, []).append(row)
                 for readings in history.values():
                     readings.sort(key=lambda row: row.time_utc)
                 cached = checked_at, history
@@ -127,13 +161,14 @@ class ObservationBroker:
             ]
             points.append({
                 "station_id": station.station_id,
-                "source": row.source,
+                "source": self._metar.source_name,
                 "lat": station.lat,
                 "lon": station.lon,
                 "time_utc": row.time_utc,
                 "ws_ms": row.ws_ms,
                 "wd_deg": row.wd_deg,
                 "gust_ms": row.gust_ms,
+                "direction_variable": row.wd_deg is None,
                 "station_type": station.station_type,
             })
         return {

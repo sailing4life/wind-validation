@@ -29,7 +29,7 @@ def main() -> None:
         raise SystemExit("The location worker requires an available Postgres DATABASE_URL")
     repo = InMemoryRepository()
     forecasts = ForecastBroker(repo, SETTINGS)
-    observations = ObservationBroker(repo, SETTINGS)
+    observations = ObservationBroker(repo, SETTINGS, store)
     validation = ValidationService(repo, observations, forecasts.openmeteo, SETTINGS,
                                    fingerprint_service=LocationFingerprintService(SETTINGS), store=store)
     monitoring = LocationMonitoringService(

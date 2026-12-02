@@ -12,7 +12,7 @@ function sourceFunction(file, name) {
   return source.slice(start, source.indexOf('\n}', start) + 2);
 }
 
-test('Overview includes the native half-hour slots and keeps lead values at equivalent UTC times', () => {
+test('Overview includes the native half-hour slots and keeps pin values at equivalent UTC times', () => {
   const ctx = vm.createContext({fcPlotTime: iso => Number.isFinite(Date.parse(iso)) ? Date.parse(iso) : null});
   vm.runInContext(sourceFunction('forecast.js', 'overviewTimelineHours'), ctx);
   const first = {time_utc: '2026-12-02T11:00:00-03:00', ws_ms: 5};
@@ -43,15 +43,50 @@ test('race chart compares directions across north and preserves the run marker p
     vm.runInContext(sourceFunction('forecast.js', name), ctx);
   }
   const x = ['2026-12-02T15:00:00Z', '2026-12-02T15:30:00Z', '2026-12-02T16:00:00Z'];
-  const lead = {x, y: [356, null, 2], yaxis: 'y2', legendgroup: 'lead-wind'};
+  const global = {x, y: [356, null, 2], yaxis: 'y2', legendgroup: 'gfs'};
   const wrf = {x, y: [4, 10, 6], yaxis: 'y2', legendgroup: 'wrf'};
   const run = {x: [x[1]], y: [10], customdata: ['00Z'], marker: {symbol: 'diamond'}, yaxis: 'y2', legendgroup: 'wrf'};
-  const result = ctx.overviewDirectionScale([wrf, lead, run], x.filter((_, i) => i !== 1).map(Date.parse));
-  assert.deepEqual(Array.from(result.traces[0].y), [364, 370, 366]);
-  assert.deepEqual(Array.from(result.traces[1].y), [356, null, 362]);
-  assert.deepEqual(Array.from(result.traces[2].y), [370]);
+  const result = ctx.overviewDirectionScale([wrf, global, run], x.filter((_, i) => i !== 1).map(Date.parse));
+  assert.deepEqual(Array.from(result.traces[0].y), [4, 10, 6]);
+  assert.deepEqual(Array.from(result.traces[1].y), [-4, null, 2]);
+  assert.deepEqual(Array.from(result.traces[2].y), [10]);
   assert.deepEqual(Array.from(result.traces[2].customdata[0]), ['00Z', 10]);
   assert.deepEqual(Array.from(result.axis.ticktext), ['345°', '0°', '15°']);
+});
+
+test('Wind models are enabled initially and the calibrated blend starts as a separate opt-in', () => {
+  const box = {checked: false};
+  const models = [{model_id: 'gfs_global'}, {model_id: 'wrf_333m', comparison_only: true}];
+  const blend = {hours: [{}]};
+  const ctx = vm.createContext({overviewWindModels: () => models, forecastData: {blend},
+    overviewHiddenModelIds: new Set(), document: {getElementById: () => box}});
+  vm.runInContext(sourceFunction('forecast.js', 'overviewVisibleWindSeries'), ctx);
+  assert.deepEqual(Array.from(ctx.overviewVisibleWindSeries().models), models);
+  assert.equal(ctx.overviewVisibleWindSeries().blend, null);
+  ctx.overviewHiddenModelIds.add('gfs_global');
+  box.checked = true;
+  assert.deepEqual(Array.from(ctx.overviewVisibleWindSeries().models), [models[1]]);
+  assert.equal(ctx.overviewVisibleWindSeries().blend, blend);
+});
+
+test('Raw model curves mark all native samples and keep adjustments out of model comparison', () => {
+  const ctx = vm.createContext({fcPlotTime: () => null, comparisonSeriesLabel: () => 'WRF 333 m',
+    forecastRunMarkers: () => []});
+  vm.runInContext(sourceFunction('forecast.js', 'forecastWindTraces'), ctx);
+  const hours = [
+    {time_utc: '2026-12-02T14:00:00Z', ws_ms: 5.13, corrected_ws_ms: 8, gust_ms: 6, wd_deg: 350},
+    {time_utc: '2026-12-02T14:30:00Z', ws_ms: null, corrected_ws_ms: 7, gust_ms: null, wd_deg: null},
+  ];
+  const [speed, direction, gust] = ctx.forecastWindTraces({model_id: 'wrf_333m', hours},
+    {color: '#16a34a', factor: 2, gusts: true});
+  assert.equal(speed.name, 'WRF 333 m');
+  assert.equal(speed.mode, 'lines+markers');
+  assert.equal(speed.line.shape, 'linear');
+  assert.deepEqual(Array.from(speed.x), hours.map(hour => hour.time_utc));
+  assert.deepEqual(Array.from(speed.y), [10.26, null]);
+  assert.deepEqual(Array.from(direction.y), [350, null]);
+  assert.deepEqual(Array.from(gust.y), [12, null]);
+  assert.equal(gust.line.dash, 'dash');
 });
 
 test('briefing accepts UTC, explicit offsets and legacy timestamps without shifting instants', () => {

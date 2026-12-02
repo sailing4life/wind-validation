@@ -191,3 +191,70 @@ def test_calibration_stations_include_the_two_live_wind_sources_within_range():
     assert {row.station_id: row.station_type for row in stations} == {"RJ-4": "buoy", "SANTA-CRUZ": "coastal"}
     assert all(row.country == "BR" and row.source == coastal.PORTOS_RIO_SOURCE for row in stations)
     assert [row.station_id for row in coastal.rio_calibration_stations(*rj4, 1)] == ["RJ-4"]
+
+
+def test_coastal_archive_backfills_native_speeds_and_retains_direction_during_outage(monkeypatch):
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return NOW.astimezone(tz)
+
+    def row(hours, speed, direction):
+        return {"time_utc": NOW - timedelta(hours=hours), "obs_ws_ms": speed, "obs_wd_deg": direction}
+
+    class Archive:
+        enabled = True
+        saved = {"SANTA-CRUZ": [row(3, 5, 270)]}
+
+        def load_rio_coastal_wind(self, stations, start, end):
+            return {
+                station: [reading for reading in self.saved.get(station, []) if start <= reading["time_utc"] <= end]
+                for station in stations
+            }
+
+        def save_rio_coastal_wind(self, history):
+            for station, rows in history.items():
+                self.saved[station] = coastal._merge_wind_rows(self.saved.get(station, []), rows)
+
+    async def fetch(stations, start, end, now):
+        calls.append((stations, start, end))
+        return {"SANTA-CRUZ": [row(47, 6, 90), row(2, 4, None)]}
+
+    monkeypatch.setattr(coastal, "datetime", FixedClock)
+    monkeypatch.setattr(coastal, "_backfill_cache", {})
+    calls = []
+    monkeypatch.setattr(coastal, "_fetch_history", fetch)
+    monkeypatch.setattr(coastal, "_refresh", lambda _now: {4: {"wind": {"wind_history": [row(3, 7, None), row(1, 8, 40)]}}})
+    archive = Archive()
+    start = NOW - timedelta(hours=48)
+    rows = coastal.rio_wind_history({"SANTA-CRUZ"}, start, NOW, archive)["SANTA-CRUZ"]
+    assert rows == [row(47, 6, 90), row(3, 7, 270), row(2, 4, None), row(1, 8, 40)]
+    assert archive.saved["SANTA-CRUZ"] == rows
+    assert len(calls) == 1
+    assert calls[0] == ({"SANTA-CRUZ"}, start, NOW)
+
+    monkeypatch.setattr(coastal, "_refresh", lambda _now: {})
+    observations = coastal.rio_calibration_observations({"SANTA-CRUZ"}, start, NOW, archive)
+    assert [observation.time_utc for observation in observations] == [row["time_utc"] for row in rows if row["obs_wd_deg"] is not None]
+    assert len(calls) == 1
+
+
+def test_historical_portosrio_query_uses_the_requested_rio_time_window():
+    start = NOW - timedelta(hours=72)
+    older = "2026-11-27T00:00:00"
+
+    def respond(request):
+        assert dict(request.url.params) == {
+            "id": "4", "date_start": "2026-11-26 11:00", "date_end": "2026-11-29 11:00",
+        }
+        return httpx.Response(200, json=sample_batch(
+            4, {"data_type_id": 4240, "data_value": 5, "date_time": older},
+        ))
+
+    async def get():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            return await coastal._fetch_station(client, 4, NOW, start=start, end=NOW)
+
+    reading, = asyncio.run(get())["wind"]["wind_history"]
+    assert reading["time_utc"] == datetime(2026, 11, 27, 3, tzinfo=UTC)
+    assert reading["obs_wd_deg"] is None

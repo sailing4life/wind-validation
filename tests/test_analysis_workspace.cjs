@@ -40,6 +40,7 @@ test('both plots follow the selected station and direction differences cross nor
       {time_utc: '2026-12-02T09:00:00Z', obs_ws_ms: 4, obs_wd_deg: 359, model_ws_ms: 1, model_ws_ms_obs: 6, model_wd_deg_obs: 1},
       {time_utc: '2026-12-02T10:00:00Z', obs_ws_ms: 5, obs_wd_deg: 1, model_ws_ms: 2, model_ws_ms_obs: 4, model_wd_deg_obs: 359},
     ]}],
+    analysisTimelinePoints: series => series[0].points,
     analysisStationId: 'SBRJ', analysisStationLabel: () => 'Santos Dumont',
     selectedModels: new Set(['wrf']), analysisMode: 'obs', querySource: 'point',
     runBtn: {disabled: false}, updateChartStatus() {}, errorMode: false,
@@ -54,10 +55,34 @@ test('both plots follow the selected station and direction differences cross nor
   assert.equal(nodes.analysisChartTitle.textContent, 'Observed vs Forecast · Santos Dumont');
   assert.deepEqual(Array.from(plots[0][3][0].vals), [6 * 1.94384, 4 * 1.94384]);
   assert.deepEqual(Array.from(plots[1][3][0].vals), [1, 359]);
+  assert.equal(plots[0][5].observationDots, true);
   ctx.errorMode = true;
   ctx.drawCharts();
   assert.deepEqual(Array.from(plots[2][3][0].vals), [2 * 1.94384, -1.94384]);
   assert.deepEqual(Array.from(plots[3][3][0].vals), [2, -2]);
+});
+
+test('station observations stay on the loaded time axis when model forecasts are missing', () => {
+  const points = [
+    {time_utc: '2026-12-01T22:00:00Z', obs_ws_ms: null},
+    {time_utc: '2026-12-01T23:00:00Z', obs_ws_ms: 0},
+    {time_utc: '2026-12-02T00:00:00Z', obs_ws_ms: null},
+    {time_utc: '2026-12-02T01:00:00Z', obs_wd_deg: 180},
+  ];
+  const chartStatus = {};
+  const ctx = vm.createContext({
+    querySource: 'point', analysisStationId: 'RJ-4', selectedModels: new Set(),
+    chartStatus, latestStationSeries: [{station_id: 'RJ-4', points}],
+    currentAnalysis: {observation_points: [{station_id: 'RJ-4', time_utc: '2026-12-02T01:51:00Z'}]},
+    Date: {now: () => Date.parse('2026-12-02T07:30:00Z')},
+    appTime: {parse: time => new Date(time), format: time => time.slice(11, 16)},
+  });
+  load('app.js', ['analysisTimelinePoints', 'updateChartStatus'], ctx);
+  assert.equal(ctx.analysisTimelinePoints([]), points);
+  ctx.updateChartStatus([], points);
+  assert.match(chartStatus.textContent, /2 hours with wind readings · 23:00 → 01:00/);
+  assert.match(chartStatus.textContent, /No enabled forecast at this station/);
+  assert.doesNotMatch(chartStatus.textContent, /ago/);
 });
 
 test('an edited history duration asks to reload while the loaded duration stays authoritative', () => {

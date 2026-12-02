@@ -71,7 +71,7 @@ WRF_GRIB_DIR = Path(os.getenv("WRF_GRIB_DIR") or _VOLUME_ROOT / "wrf-gribs")
 repo = InMemoryRepository()
 store = PostgresStore()
 forecast_broker = ForecastBroker(repo, SETTINGS)
-broker = ObservationBroker(repo, SETTINGS)
+broker = ObservationBroker(repo, SETTINGS, store)
 ingestion_service = IngestionService(repo, forecast_broker, broker, store)
 fingerprint_service = LocationFingerprintService(SETTINGS)
 validation_service = ValidationService(
@@ -342,25 +342,24 @@ async def rio_observations(
 
     if not is_rio_bay(lat, lon):
         raise HTTPException(status_code=404, detail="Outside Rio observation coverage")
-    data, coastal = await asyncio.gather(asyncio.to_thread(broker.rio_now, lat, lon, radius_km), rio_buoys())
+    data, coastal = await asyncio.gather(asyncio.to_thread(broker.rio_now, lat, lon, radius_km), rio_buoys(store))
     return {**data, **coastal}
 
 
 @app.get("/api/rio/station-history/{station_id}")
 async def rio_station_history(station_id: str) -> dict:
-    from .rio_buoys import RIO_WIND_STATIONS, rio_buoys
+    from .rio_buoys import RIO_WIND_STATIONS, rio_wind_history
     from .rio_station_history import archived_model_history
 
     if station_id not in RIO_WIND_STATIONS:
         raise HTTPException(status_code=404, detail="Unknown Rio wind station")
-    if not store.enabled:
-        return {"points": []}
-    coastal = await rio_buoys()
-    station = next((entry for entry in coastal["buoys"] if entry["id"] == station_id), {})
-    return await asyncio.to_thread(
-        archived_model_history, store, repo.models, RIO_WIND_STATIONS[station_id],
-        station.get("wind_history", []), datetime.now(UTC),
-    )
+    now = datetime.now(UTC)
+    history = await asyncio.to_thread(rio_wind_history, {station_id}, now - timedelta(hours=12), now, store)
+    readings = history.get(station_id, [])
+    models = await asyncio.to_thread(
+        archived_model_history, store, repo.models, RIO_WIND_STATIONS[station_id], readings, now,
+    ) if store.enabled else {"points": []}
+    return {**models, "observations": readings}
 
 
 @app.get("/api/locations")
@@ -658,8 +657,9 @@ async def forecast_ensemble(
             tws["p75"].append(round(_pct(vals, 75), 2))
             tws["p90"].append(round(_pct(vals, 90), 2))
 
-    # TWD: circular mean + signed angular deviation percentiles
-    twd: dict = {"times": times, "p50": [], "p10_dev": [], "p25_dev": [], "p75_dev": [], "p90_dev": []}
+    # Keep p50 as the circular reference for old reports. p50_dev is the
+    # median signed deviation from that reference, as used in the box plot.
+    twd: dict = {"times": times, "p50": [], "p10_dev": [], "p25_dev": [], "p50_dev": [], "p75_dev": [], "p90_dev": []}
     for i in range(len(times)):
         vals = [
             hourly[k][i]
@@ -668,7 +668,7 @@ async def forecast_ensemble(
         ]
         if not vals:
             twd["p50"].append(None)
-            for d in ("p10_dev", "p25_dev", "p75_dev", "p90_dev"):
+            for d in ("p10_dev", "p25_dev", "p50_dev", "p75_dev", "p90_dev"):
                 twd[d].append(None)
         else:
             cm = _circ_mean(vals)
@@ -676,6 +676,7 @@ async def forecast_ensemble(
             diffs = sorted(((v - cm + 180) % 360 - 180) for v in vals)
             twd["p10_dev"].append(round(_pct(diffs, 10), 1))
             twd["p25_dev"].append(round(_pct(diffs, 25), 1))
+            twd["p50_dev"].append(round(_pct(diffs, 50), 1))
             twd["p75_dev"].append(round(_pct(diffs, 75), 1))
             twd["p90_dev"].append(round(_pct(diffs, 90), 1))
 

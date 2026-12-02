@@ -305,6 +305,7 @@ test('Rio observation cards keep individual reading times and availability', () 
   f.controller.renderCoastal({
     observation_points: [
       {station_id: 'METAR_SBRJ', lat: -22.91, lon: -43.16, ws_ms: 4, wd_deg: 140, time_utc: airportTime},
+      {station_id: 'METAR_SBGL', lat: -22.81, lon: -43.25, ws_ms: 1.029, wd_deg: null, direction_variable: true, time_utc: time},
     ],
     buoys: [
       {id: 'CDRJ-1', name: 'Ilha do Pai', lat: -22.991, lon: -43.101,
@@ -316,9 +317,10 @@ test('Rio observation cards keep individual reading times and availability', () 
   assert.ok(f.renderTable(null));
   const grid = descendants(f.nowStations).find(node => node.className === 'overview-observation-cards');
   const labels = descendants(grid).map(node => node.textContent);
-  assert.equal(grid.children.length, 3);
+  assert.equal(grid.children.length, 4);
   assert.ok(labels.includes('Santos Dumont') && labels.includes('Ilha do Pai') && labels.includes('RJ-3'));
   assert.ok(labels.includes('7.8 kt') && labels.includes('from 140°') && labels.includes('Hs 1.12 m'));
+  assert.ok(labels.includes('Galeão') && labels.includes('2.0 kt') && labels.includes('Variable direction'));
   assert.ok(labels.includes('No swell report') && labels.includes('No wind sensor') && labels.includes('Source link only'));
   assert.ok(descendants(grid).some(node => node.tag === 'time' && node.dateTime === time));
   assert.ok(descendants(grid).some(node =>
