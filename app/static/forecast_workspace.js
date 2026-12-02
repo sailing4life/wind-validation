@@ -1,57 +1,60 @@
 /* Overview drilldowns and a single selected forecast chart surface. */
-let forecastWorkspaceView = 'overview';
+let forecastWorkspaceView = 'best';
 let forecastDetailStation = null;
 const stationWindModelLabels = {wrf_rio: 'WRF 1 km', wrf_333m: 'WRF 333 m'};
+
+const forecastViewText = {
+  best: ['Wind forecast', ''],
+  comparison: ['Compare models', 'Select the models to compare. Diamonds mark the first value from a known run.'],
+  uncertainty: ['Ensemble', 'ICON-EPS wind speed and direction spread for this location.'],
+  upperair: ['Upper air', 'Compare surface wind with the wind at 925 hPa.'],
+  weather: ['Weather', 'Temperature and hourly rainfall from the loaded models.'],
+  table: ['Hourly table', 'Wind, gusts and direction at the model times.'],
+  calibration: ['Source & correction', 'Forecast evidence, adjustments and changes from the previous forecast.'],
+  report: ['Weather report', 'A written outlook based on the loaded models.'],
+};
 
 function selectForecastView(name) {
   forecastWorkspaceView = name;
   document.querySelectorAll('[data-forecast-view]').forEach(button => {
-    const active = button.dataset.forecastView === name;
-    button.setAttribute('aria-selected', String(active));
-    button.tabIndex = active ? 0 : -1;
+    button.setAttribute('aria-pressed', String(button.dataset.forecastView === name));
   });
-  document.querySelectorAll('[data-forecast-panel]').forEach(panel => {
-    panel.hidden = panel.dataset.forecastPanel !== name;
-  });
-  if (name === 'weather') {
-    document.getElementById('wxDetails').open = true;
-    if (forecastData && typeof renderWeatherTab === 'function') renderWeatherTab();
-  }
   renderForecastWorkspace();
   resizeForecastCharts();
 }
 
 function renderForecastWorkspace() {
-  const view = document.getElementById('fcChartView').value;
+  const view = forecastWorkspaceView;
   const series = view === 'comparison' ? forecastComparisonSeries() : forecastData?.models;
   const ready = !!series?.some(model => model.hours?.length);
   document.getElementById('fcChartsEmpty').hidden = ready;
+  document.getElementById('overviewForecastHeading').textContent =
+    view === 'best' && globalThis.rioRaceWindow?.() ? 'Wind during the race' : forecastViewText[view][0];
+  const description = document.getElementById('fcChartDescription');
+  description.textContent = forecastViewText[view][1];
+  description.parentElement.hidden = !ready || !description.textContent;
   document.querySelectorAll('[data-chart-view]').forEach(panel => {
-    panel.hidden = !ready || (panel.dataset.chartView !== view &&
+    panel.hidden = panel.id === 'fcWeatherEmpty' || !ready || (panel.dataset.chartView !== view &&
       !(panel.dataset.chartView === 'extras' && ['uncertainty', 'upperair'].includes(view)));
   });
-  const descriptions = {
-    best: 'Expected wind, gusts and direction. Open a station on Overview to compare with observations.',
-    comparison: 'Click a model to include or exclude it. Diamonds mark the first plotted value from each known run.',
-    uncertainty: 'ICON-EPS members show how much the forecast may vary. Load ensemble detail when needed.',
-    weather: 'Temperature and hourly rainfall from the loaded models.',
-    upperair: 'Compare surface wind with the wind at 925 hPa (about 800 m). Load upper-air detail when needed.',
-    table: 'Hourly values for the selected forecast, including wind and gusts.',
-    calibration: 'How local observations adjust the forecast, and the history supporting the correction.',
-  };
-  document.getElementById('fcChartDescription').textContent = descriptions[view];
   document.getElementById('fcLoadExtras').textContent = view === 'upperair' ? 'Load upper-air detail' : 'Load ensemble detail';
-  if (!ready || forecastWorkspaceView !== 'charts') return;
+  if (!ready || !document.getElementById('tab-forecast').classList.contains('active')) return;
   if (view === 'best') renderBestForecastChart();
   if (view === 'comparison') { renderModelToggles(); renderEnsembleChart(); }
   if (view === 'uncertainty') renderIconEpsCharts();
   if (view === 'weather') {
     renderTempChart(); renderPrecipChart();
-    document.getElementById('fcTempPrecipRow').style.display = '';
+    const unavailable = ['fcTempPanel', 'fcPrecipPanel'].every(id => document.getElementById(id).style.display === 'none');
+    document.getElementById('fcTempPrecipRow').style.display = unavailable ? 'none' : '';
+    document.getElementById('fcWeatherEmpty').hidden = !unavailable;
   }
   if (view === 'upperair' && _gradientData) renderGradientChart();
   if (view === 'table') renderForecastTable();
   if (view === 'calibration') renderVerification();
+  if (view === 'report') {
+    document.getElementById('wxDetails').open = true;
+    if (typeof renderWeatherTab === 'function') renderWeatherTab();
+  }
 }
 
 // Avoid drawing a false 359° → 1° sweep through the whole compass.
@@ -84,6 +87,7 @@ function openForecastDetail(title, eyebrow, description) {
   document.getElementById('fcDetailEyebrow').textContent = eyebrow;
   document.getElementById('fcDetailDescription').textContent = description;
   document.getElementById('fcDetailStatus').textContent = '';
+  document.getElementById('fcDetailAnalysis').hidden = !forecastDetailStation;
   const dialog = document.getElementById('fcDetailDialog');
   if (!dialog.open) dialog.showModal();
 }
@@ -117,7 +121,7 @@ async function openForecastStation(stationId, detail = {}) {
   const liveHours = new Set(live.map(hour));
   const observations = [...series.filter(point => !liveHours.has(hour(point))), ...live]
     .sort((a, b) => Date.parse(a.time_utc) - Date.parse(b.time_utc));
-  const history = {series, observations, nativeWrfSeries: [], loading: !!detail.archive, failed: false};
+  const history = {stationId, series, observations, nativeWrfSeries: [], loading: !!detail.archive, failed: false};
   forecastDetailStation = history;
   openForecastDetail(detail.name || station?.name || stationId, 'Station history',
     'Latest 12 hours of available measured and forecast wind at this station. Times use the selected display zone.');
@@ -185,20 +189,19 @@ function openForecastChange(modelId) {
   plotForecastDetail(traces(false), traces(true));
 }
 
-document.querySelectorAll('[data-forecast-view]').forEach((button, index, buttons) => {
-  button.addEventListener('click', () => selectForecastView(button.dataset.forecastView));
-  button.addEventListener('keydown', event => {
-    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-    event.preventDefault();
-    const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1
-      : (index + (event.key === 'ArrowRight' ? 1 : -1) + buttons.length) % buttons.length;
-    buttons[next].focus(); buttons[next].click();
+document.querySelectorAll('[data-forecast-view]').forEach(button => {
+  button.addEventListener('click', () => {
+    const view = button.dataset.forecastView;
+    selectForecastView(view === forecastWorkspaceView ? 'best' : view);
   });
 });
-document.getElementById('fcExploreCharts').addEventListener('click', event => {
-  event.preventDefault(); selectForecastView('charts'); document.getElementById('fcViewCharts').focus();
+document.getElementById('fcDetailAnalysis').addEventListener('click', () => {
+  const {stationId} = forecastDetailStation || {};
+  if (!stationId) return;
+  document.getElementById('fcDetailDialog').close();
+  document.querySelector('[data-tab="validation"]').click();
+  renderStationEvidence(stationId);
 });
-document.getElementById('fcChartView').addEventListener('change', () => selectForecastView('charts'));
 document.getElementById('fcDetailModel').addEventListener('change', renderForecastStation);
 document.getElementById('fcDetailClose').addEventListener('click', () => document.getElementById('fcDetailDialog').close());
 document.getElementById('fcDetailDialog').addEventListener('click', event => {
@@ -206,4 +209,4 @@ document.getElementById('fcDetailDialog').addEventListener('click', event => {
   const bounds = event.currentTarget.getBoundingClientRect();
   if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) event.currentTarget.close();
 });
-selectForecastView('overview');
+selectForecastView('best');
