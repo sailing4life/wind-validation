@@ -7,14 +7,26 @@
   <link rel="stylesheet" href="/static/styles.css?v=51" />
   <link rel="stylesheet" href="/static/overview_imagery.css?v=2" />
   <link rel="stylesheet" href="/static/overview_observations.css?v=2" />
+  <link rel="stylesheet" href="/static/workspace.css?v=1" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin=""/>
 </head>
 <body>
   <header>
     <div class="header-row">
-      <button id="sidebarToggle" class="sidebar-toggle-btn" aria-label="Toggle sidebar" title="Collapse sidebar">&#9776;</button>
-      <h1>Wind Validation</h1>
-      <div id="window-info" class="window-info">no data loaded yet</div>
+      <h1><svg aria-hidden="true" width="23" height="23" viewBox="0 0 24 24" fill="none"><path d="M3 8h12a2.5 2.5 0 1 0-2.5-2.5M3 12h16a2.5 2.5 0 1 1-2.5 2.5M3 16h8a2.5 2.5 0 1 1-2.5 2.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg> Wind Validation</h1>
+      <nav class="main-tab-nav" aria-label="Workspace">
+        <a class="tab active" data-tab="forecast" href="#forecast" aria-current="page"><span>Overview</span></a>
+        <a class="tab" data-tab="validation" href="#validation"><span>Analysis</span></a>
+        <a class="tab" data-tab="briefing" href="#briefing"><span>Briefing</span></a>
+      </nav>
+      <div class="workspace-header-controls">
+        <label id="rioTimeDisplay" class="rio-time-display" hidden>
+          <span class="sr-only">Display time</span>
+          <select id="rioTimeZone"><option value="location">Rio time</option><option value="utc">UTC</option></select>
+        </label>
+        <button id="rioRaceOpen" class="btn-secondary race-window-button" type="button" aria-haspopup="dialog" hidden>Race window</button>
+        <button id="sidebarToggle" class="btn-secondary sidebar-toggle-btn" type="button" aria-label="Location settings" aria-controls="locationSidebar" aria-expanded="false">Location</button>
+      </div>
     </div>
   </header>
 
@@ -30,6 +42,7 @@
     <p id="fcDetailDescription" class="fc-detail-description"></p>
     <label id="fcDetailModelLabel">Forecast model<select id="fcDetailModel"></select></label>
     <p id="fcDetailStatus" class="fc-status" role="status"></p>
+    <button id="fcDetailAnalysis" class="btn-secondary" type="button" hidden>More history in Analysis</button>
     <div class="fc-detail-plots"><section><h3>TWS · Wind speed (kt)</h3><div id="fcDetailTws"></div></section><section><h3>TWD · Wind direction (°)</h3><div id="fcDetailTwd"></div></section></div>
   </dialog>
 
@@ -47,10 +60,29 @@
     </form>
   </dialog>
 
+  <dialog id="rioRaceDialog" class="fc-detail-dialog" aria-labelledby="rioControlsTitle">
+      <section id="rioControls" class="rio-controls panel" aria-labelledby="rioControlsTitle" hidden>
+        <div class="rio-controls-heading">
+          <h2 id="rioControlsTitle">Rio race window</h2>
+          <form method="dialog"><button class="btn-secondary" type="submit">Close</button></form>
+        </div>
+        <div class="rio-time-controls">
+          <label>Race date (Rio) <input id="rioRaceDate" type="date"></label>
+          <label>From <input id="rioRaceFrom" type="time"></label>
+          <label>To <input id="rioRaceTo" type="time"></label>
+          <button id="rioRaceApply" type="button">Set window</button>
+          <button id="rioRaceClear" class="btn-secondary" type="button">Clear</button>
+
+        </div>
+        <p id="rioRaceStatus" class="fc-status" role="status"></p>
+          <a class="workspace-link" href="https://onb.sslgoldcup.com/finals2026/index.php/en/onb-documents" target="_blank" rel="noopener noreferrer">Official notice board &nearr;</a>
+      </section>
+  </dialog>
+
   <div class="app-layout">
 
     <!-- ── Sidebar ─────────────────────────────────────────────────────── -->
-    <aside class="app-sidebar" aria-label="Location and analysis settings">
+    <aside id="locationSidebar" class="app-sidebar" aria-label="Location and analysis settings">
       <div class="sidebar-heading"><h2>Location</h2><span>Choose your sailing area</span></div>
 
       <div class="source-toggle">
@@ -99,12 +131,8 @@
         </details>
       </div>
 
-      <details id="analysisOptions" class="analysis-settings"><summary>Analysis settings</summary>
-      <p>Compare past forecasts with station observations.</p>
-      <label>Analysis history (hours)<input id="hoursBack" type="number" step="1" value="48" min="1" max="168" /></label>
-      <button id="run" title="Analyse recent observations and prepare a forecast">Analyse + Forecast</button>
-      <div id="meta" class="meta-block"></div>
-      </details>
+      <a class="workspace-link" href="#validation">Analysis settings</a>
+
 
       <div id="sidebarMapHome" class="sidebar-map-wrap">
         <div id="map"></div>
@@ -122,35 +150,16 @@
     <!-- ── Main area ──────────────────────────────────────────────────── -->
     <div class="app-main">
 
-      <nav class="main-tab-nav" aria-label="Workspace">
-        <a class="tab active" data-tab="forecast" href="#forecast" aria-current="page"><span>Forecast</span><small>Wind &amp; outlook</small></a>
-        <a class="tab" data-tab="validation" href="#validation"><span>Analysis</span><small>Model performance</small></a>
-        <a class="tab" data-tab="briefing" href="#briefing"><span>Briefing</span><small>Prepare &amp; share</small></a>
-        <a id="currentsNav" class="tab tab-link" href="/currents" title="SHOM tidal current atlas — Pornichet / La Baule"><span>Currents &nearr;</span><small>Tidal atlas</small></a>
-      </nav>
-
-      <section id="rioControls" class="rio-controls panel" aria-labelledby="rioControlsTitle" hidden>
-        <div class="rio-controls-heading">
-          <h2 id="rioControlsTitle">SSL Gold Cup · Rio</h2>
-          <a class="workspace-link" href="https://onb.sslgoldcup.com/finals2026/index.php/en/onb-documents" target="_blank" rel="noopener noreferrer">Official notice board &nearr;</a>
-        </div>
-        <div class="rio-time-controls">
-          <label>Race date (Rio) <input id="rioRaceDate" type="date"></label>
-          <label>From <input id="rioRaceFrom" type="time"></label>
-          <label>To <input id="rioRaceTo" type="time"></label>
-          <button id="rioRaceApply" type="button">Set window</button>
-          <button id="rioRaceClear" class="btn-secondary" type="button">Clear</button>
-          <label class="rio-time-zone">Display time
-            <select id="rioTimeZone"><option value="location">Rio time</option><option value="utc">UTC</option></select>
-          </label>
-        </div>
-        <p id="rioRaceStatus" class="fc-status" role="status"></p>
-      </section>
-
       <!-- Validation tab -->
       <div id="tab-validation" class="tab-panel">
         <div class="val-page">
-          <div class="workspace-heading"><div><p class="fc-eyebrow">Past performance</p><h2>Analysis</h2></div><p>Compare models with observations for the selected history.</p></div>
+          <div class="workspace-heading"><div><h2>Analysis</h2><p>Model forecasts against observations</p></div><p id="window-info" class="window-info">No analysis loaded</p></div>
+          <details id="analysisOptions" class="analysis-settings" open>
+            <summary>Analysis settings</summary>
+            <label>Analysis history (hours)<input id="hoursBack" type="number" step="1" value="48" min="1" max="168" /></label>
+            <button id="run" title="Analyse recent observations and prepare a forecast">Run analysis</button>
+            <div id="meta" class="meta-block"></div>
+          </details>
 
           <div class="panel chart-panel">
             <div class="chart-header">
@@ -214,7 +223,7 @@
       <div id="tab-forecast" class="tab-panel active">
         <div class="fc-page">
           <section class="fc-location-heading" aria-labelledby="fcLocationTitle">
-            <div><p class="fc-eyebrow">Wind outlook</p><h2 id="fcLocationTitle">Choose a location</h2></div>
+            <h2 id="fcLocationTitle">Choose a location</h2>
             <p id="fcFreshness" class="fc-freshness" role="status">Select a saved location, or choose a point on the map.</p>
           </section>
           <div class="fc-controls panel">
@@ -258,66 +267,55 @@
             </section>
             <section id="overviewImagery" aria-labelledby="overviewImageryHeading" hidden></section>
           </div>
-          <div class="fc-view-switcher">
-            <div class="fc-view-nav" role="tablist" aria-label="Forecast views">
-              <button id="fcViewOverview" type="button" role="tab" data-forecast-view="overview" aria-controls="fcOverview" aria-selected="true">Observations &amp; forecast</button>
-              <button id="fcViewCharts" type="button" role="tab" data-forecast-view="charts" aria-controls="fcCharts" aria-selected="false" tabindex="-1">Forecast charts</button>
-              <button id="fcViewWeather" type="button" role="tab" data-forecast-view="weather" aria-controls="fcWeather" aria-selected="false" tabindex="-1">Weather report</button>
-            </div>
-            <label class="fc-chart-selector">Chart
-              <select id="fcChartView">
-                <option value="best">Wind forecast</option><option value="comparison">Compare models</option>
-                <option value="uncertainty">Ensemble uncertainty</option><option value="weather">Temperature &amp; rain</option><option value="upperair">Upper-air wind</option>
-                <option value="table">Hourly table</option><option value="calibration">Correction &amp; evidence</option>
-              </select>
-            </label>
+          <div class="map-time-toolbar" id="overviewForecastHours" hidden>
+            <label for="overviewForecastTime">Map time <output id="overviewMapTime"></output></label>
+            <input id="overviewForecastTime" type="range" min="0" max="0" value="0">
+            <button type="button" id="overviewForecastNow" class="btn-secondary">Now</button>
+            <output id="overviewPinWind" class="overview-pin-wind"></output>
           </div>
-          <section id="fcOverview" role="tabpanel" aria-labelledby="fcViewOverview" data-forecast-panel="overview">
-            <section class="overview-forecast" aria-labelledby="overviewForecastHeading">
-              <div class="fc-section-heading">
-                <div><h2 id="overviewForecastHeading">Forecast at the pin</h2><p class="fc-status" id="overviewForecastSource"></p></div>
-                <a class="workspace-link" href="#forecast" id="fcExploreCharts">Detailed forecast &rarr;</a>
+          <section class="overview-forecast" aria-labelledby="overviewForecastHeading">
+            <div class="fc-section-heading forecast-view-heading">
+              <div><h2 id="overviewForecastHeading">Wind forecast</h2><p class="fc-status" id="overviewForecastSource"></p></div>
+              <button type="button" data-forecast-view="comparison" class="btn-secondary" aria-pressed="false">Compare models</button>
+            </div>
+            <div class="fc-view-switcher">
+              <div class="fc-view-nav" role="group" aria-label="Forecast views">
+                <button type="button" data-forecast-view="best" aria-pressed="true">Wind</button>
+                <button type="button" data-forecast-view="uncertainty" aria-pressed="false">Ensemble</button>
+                <button type="button" data-forecast-view="upperair" aria-pressed="false">Upper air</button>
+                <button type="button" data-forecast-view="weather" aria-pressed="false">Weather</button>
+                <button type="button" data-forecast-view="table" aria-pressed="false">Hourly table</button>
               </div>
-              <div id="overviewForecastHours" class="overview-forecast-hours"><p class="fc-empty">Load a forecast for the selected point.</p></div>
-            </section>
-
-            <section class="overview-observations" aria-labelledby="fcNowHeading">
-              <div class="fc-section-heading">
-                <h2 id="fcNowHeading">Observations</h2><span id="fcNowTimeLabel">Observed wind · local time</span>
+              <div class="fc-view-links">
+                <button type="button" data-forecast-view="report" class="btn-secondary" aria-pressed="false">Weather report</button>
+                <button type="button" data-forecast-view="calibration" class="btn-secondary" aria-pressed="false">Source &amp; correction</button>
               </div>
-              <p id="fcRioNowStatus" class="fc-status" role="status" hidden></p>
-              <div id="fcNowStations" class="fc-now-stations"><p class="fc-empty">Observations will appear when a location is ready.</p></div>
-            </section>
-
-          <section id="rioRaceForecast" class="panel rio-race-forecast" aria-labelledby="rioRaceForecastTitle" hidden>
-            <div class="fc-section-heading"><h2 id="rioRaceForecastTitle">Race window</h2></div>
-            <div id="rioRaceForecastContent"></div>
-          </section>
-          <details class="fc-changes overview-changes">
-            <summary id="fcChangesHeading">Changes since the previous forecast</summary>
-            <p id="fcBiasSummary" class="fc-bias-summary">Current correction is assessed separately from the analysis history.</p>
-            <div id="fcRunComparison"><p class="fc-empty">Follow a saved location to build a history of forecasts.</p></div>
-          </details>
-          </section>
-          <section id="fcCharts" role="tabpanel" aria-labelledby="fcViewCharts" data-forecast-panel="charts" hidden>
-            <div class="fc-chart-toolbar"><p id="fcChartDescription">Expected wind, gusts and direction for your location.</p></div>
+            </div>
+          <div id="fcCharts">
+            <div class="fc-chart-toolbar"><p id="fcChartDescription"></p></div>
             <p id="fcChartsEmpty" class="workspace-empty" hidden>Load a forecast to explore the charts.</p>
           <div data-chart-view="best" class="fc-chart-panel panel" id="fcBestPanel" style="display:none">
-            <div class="fc-chart-title">Next hours &nbsp;&middot;&nbsp; <span id="fcBestTitle"></span></div>
+            <p id="fcBestTitle" class="fc-status"></p>
             <div id="fcBestChart"></div>
           </div>
           <div id="fcEvidence" class="fc-chart-workspace">
 
             <div data-chart-view="comparison" class="fc-toggles-bar panel"><div id="fcModelToggles" class="model-toggles"></div></div>
-          <div data-chart-view="calibration" class="fc-chart-panel panel" id="fcVerificationPanel" style="display:none"><div class="fc-chart-title">Verification</div><div id="fcVerification"></div></div>
+          <div data-chart-view="calibration" class="fc-chart-panel panel" id="fcVerificationPanel" style="display:none"><div class="fc-chart-title">Verification</div><div id="fcVerification"></div>
+          <details class="fc-changes overview-changes">
+            <summary id="fcChangesHeading">Changes since the previous forecast</summary>
+            <p id="fcBiasSummary" class="fc-bias-summary">Current correction is assessed separately from the analysis history.</p>
+            <div id="fcRunComparison"><p class="fc-empty">Follow a saved location to build a history of forecasts.</p></div>
+          </details>
+          </div>
 
           <div data-chart-view="comparison" class="fc-ensemble-row" id="fcEnsembleRow" style="display:none">
             <div class="fc-chart-panel panel" id="fcEnsemblePanel">
-              <div class="fc-chart-title">Ensemble TWS &nbsp;&ndash;&nbsp; All Models</div>
+              <div class="fc-chart-title">Model comparison · Wind speed</div>
               <div id="fcEnsembleChart"></div>
             </div>
             <div class="fc-chart-panel panel" id="fcEnsembleDirPanel">
-              <div class="fc-chart-title">Ensemble TWD &nbsp;&ndash;&nbsp; All Models</div>
+              <div class="fc-chart-title">Model comparison · Wind direction</div>
               <div id="fcEnsembleDirChart"></div>
             </div>
           </div>
@@ -348,6 +346,7 @@
             <div id="fcGradientChart"></div>
           </div>
 
+          <p data-chart-view="weather" id="fcWeatherEmpty" class="fc-status" hidden>No temperature or rainfall values in this forecast.</p>
           <div data-chart-view="weather" class="fc-ensemble-row" id="fcTempPrecipRow" style="display:none">
             <div class="fc-chart-panel panel" id="fcTempPanel">
               <div class="fc-chart-title">Temperature (&deg;C)</div>
@@ -363,8 +362,8 @@
 
           </div>
 
-          </section>
-          <section id="fcWeather" role="tabpanel" aria-labelledby="fcViewWeather" data-forecast-panel="weather" hidden>
+          </div>
+          <section id="fcWeather" data-chart-view="report" hidden>
           <!-- Weather analysis — collapsed by default -->
           <details class="wx-details panel" id="wxDetails">
             <summary class="wx-details-summary">Weather Analysis</summary>
@@ -451,7 +450,21 @@
             </div>
           </details>
           </section>
+          </section>
+            <section class="overview-observations" aria-labelledby="fcNowHeading">
+              <div class="fc-section-heading">
+                <h2 id="fcNowHeading">Observations</h2><span id="fcNowTimeLabel">Observed wind · local time</span>
+              </div>
+              <p id="fcRioNowStatus" class="fc-status" role="status" hidden></p>
+              <div id="fcNowStations" class="fc-now-stations"><p class="fc-empty">Observations will appear when a location is ready.</p></div>
+            </section>
 
+          <section id="rioRaceForecast" class="panel rio-race-forecast" aria-labelledby="rioRaceForecastTitle" hidden>
+            <div class="fc-section-heading"><h2 id="rioRaceForecastTitle">Race window</h2></div>
+            <div id="rioRaceForecastContent"></div>
+          </section>
+
+          <div class="overview-footer"><a id="currentsNav" class="workspace-link" href="/currents" title="SHOM tidal current atlas — Pornichet / La Baule">Tides &amp; currents</a></div>
         </div>
       </div>
 
@@ -659,15 +672,15 @@
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script src="https://cdn.plot.ly/plotly-2.35.0.min.js"></script>
-  <script src="/static/timezone.js?v=1"></script>
+  <script src="/static/timezone.js?v=2"></script>
   <script src="/static/rio.js?v=1"></script>
   <script src="/static/overview_imagery.js?v=2"></script>
-  <script src="/static/app.js?v=52"></script>
+  <script src="/static/app.js?v=53"></script>
   <script src="/static/overview_map.js?v=5"></script>
-  <script src="/static/forecast.js?v=57"></script>
+  <script src="/static/forecast.js?v=58"></script>
   <script src="/static/weather.js?v=32"></script>
   <script src="/static/briefing.js?v=50"></script>
-  <script src="/static/forecast_workspace.js?v=7"></script>
-  <script src="/static/navigation.js?v=2"></script>
+  <script src="/static/forecast_workspace.js?v=8"></script>
+  <script src="/static/navigation.js?v=3"></script>
 </body>
 </html>
