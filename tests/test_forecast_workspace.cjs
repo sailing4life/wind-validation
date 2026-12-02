@@ -12,6 +12,31 @@ function sourceFunction(file, name) {
   return source.slice(start, source.indexOf('\n}', start) + 2);
 }
 
+test('Overview includes the native half-hour slots and keeps lead values at equivalent UTC times', () => {
+  const ctx = vm.createContext({fcPlotTime: iso => Number.isFinite(Date.parse(iso)) ? Date.parse(iso) : null});
+  vm.runInContext(sourceFunction('forecast.js', 'overviewTimelineHours'), ctx);
+  const first = {time_utc: '2026-12-02T11:00:00-03:00', ws_ms: 5};
+  const last = {time_utc: '2026-12-02T15:00:00Z', ws_ms: 7};
+  const hours = ctx.overviewTimelineHours({hours: [last, first]}, [
+    '2026-12-02T14:30:00Z', '2026-12-02T14:00:00Z', '2026-12-02T11:30:00-03:00', 'invalid',
+  ]);
+  assert.deepEqual(Array.from(hours, h => [h.time_utc, h.ws_ms]), [
+    [first.time_utc, 5], ['2026-12-02T14:30:00Z', undefined], [last.time_utc, 7],
+  ]);
+});
+
+test('Overview auto range focuses the race with context and allows a full forecast view', () => {
+  const ctx = vm.createContext({fcPlotTime: Date.parse});
+  vm.runInContext(sourceFunction('forecast.js', 'overviewForecastRange'), ctx);
+  const time = hour => '2026-12-02T' + String(hour).padStart(2, '0') + ':00:00Z';
+  const times = [time(4), time(23)];
+  const race = {start: time(14), end: time(16)};
+  const now = Date.parse(time(8));
+  assert.deepEqual(Array.from(ctx.overviewForecastRange(times, 'auto', race, now)), [Date.parse(time(12)), Date.parse(time(18))]);
+  assert.deepEqual(Array.from(ctx.overviewForecastRange(times, '24', race, now)), [now, Date.parse(time(23))]);
+  assert.equal(ctx.overviewForecastRange(times, 'all', race, now), null);
+});
+
 test('briefing accepts UTC, explicit offsets and legacy timestamps without shifting instants', () => {
   const ctx = vm.createContext({});
   vm.runInContext(sourceFunction('briefing.js', 'bfParseUtc'), ctx);

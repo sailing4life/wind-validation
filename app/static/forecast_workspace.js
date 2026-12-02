@@ -5,12 +5,10 @@ const stationWindModelLabels = {wrf_rio: 'WRF 1 km', wrf_333m: 'WRF 333 m'};
 
 const forecastViewText = {
   best: ['Wind forecast', ''],
-  comparison: ['Compare models', 'Select the models to compare. Diamonds mark the first value from a known run.'],
   uncertainty: ['Ensemble', 'ICON-EPS wind speed and direction spread for this location.'],
   upperair: ['Upper air', 'Compare surface wind with the wind at 925 hPa.'],
   weather: ['Weather', 'Temperature and hourly rainfall from the loaded models.'],
   table: ['Hourly table', 'Wind, gusts and direction at the model times.'],
-  calibration: ['Source & correction', 'Forecast evidence, adjustments and changes from the previous forecast.'],
   report: ['Weather report', 'A written outlook based on the loaded models.'],
 };
 
@@ -25,11 +23,11 @@ function selectForecastView(name) {
 
 function renderForecastWorkspace() {
   const view = forecastWorkspaceView;
-  const series = view === 'comparison' ? forecastComparisonSeries() : forecastData?.models;
+  const series = forecastData?.models;
   const ready = !!series?.some(model => model.hours?.length);
   document.getElementById('fcChartsEmpty').hidden = ready;
   document.getElementById('overviewForecastHeading').textContent =
-    view === 'best' && globalThis.rioRaceWindow?.() ? 'Wind during the race' : forecastViewText[view][0];
+    view === 'best' && globalThis.rioRaceForecastContext?.(overviewSeries()).active ? 'Wind during the race' : forecastViewText[view][0];
   const description = document.getElementById('fcChartDescription');
   description.textContent = forecastViewText[view][1];
   description.parentElement.hidden = !ready || !description.textContent;
@@ -37,20 +35,22 @@ function renderForecastWorkspace() {
     panel.hidden = panel.id === 'fcWeatherEmpty' || !ready || (panel.dataset.chartView !== view &&
       !(panel.dataset.chartView === 'extras' && ['uncertainty', 'upperair'].includes(view)));
   });
-  document.getElementById('fcLoadExtras').textContent = view === 'upperair' ? 'Load upper-air detail' : 'Load ensemble detail';
+  const compare = document.getElementById('fcCompare');
+  compare.hidden = view !== 'best' || !ready;
+  compare.setAttribute('aria-pressed', String(overviewCompare));
+  document.getElementById('fcCompareOptions').hidden = !overviewCompare;
+  if (document.getElementById('fcSourceDialog').open) renderForecastSourceDialog();
   if (!ready || !document.getElementById('tab-forecast').classList.contains('active')) return;
   if (view === 'best') renderBestForecastChart();
-  if (view === 'comparison') { renderModelToggles(); renderEnsembleChart(); }
-  if (view === 'uncertainty') renderIconEpsCharts();
+  if (view === 'uncertainty') { renderIconEpsCharts(); ensureForecastDetail(view); }
   if (view === 'weather') {
     renderTempChart(); renderPrecipChart();
     const unavailable = ['fcTempPanel', 'fcPrecipPanel'].every(id => document.getElementById(id).style.display === 'none');
     document.getElementById('fcTempPrecipRow').style.display = unavailable ? 'none' : '';
     document.getElementById('fcWeatherEmpty').hidden = !unavailable;
   }
-  if (view === 'upperair' && _gradientData) renderGradientChart();
+  if (view === 'upperair') { if (_gradientData) renderGradientChart(); ensureForecastDetail(view); }
   if (view === 'table') renderForecastTable();
-  if (view === 'calibration') renderVerification();
   if (view === 'report') {
     document.getElementById('wxDetails').open = true;
     if (typeof renderWeatherTab === 'function') renderWeatherTab();
@@ -192,7 +192,7 @@ function openForecastChange(modelId) {
 document.querySelectorAll('[data-forecast-view]').forEach(button => {
   button.addEventListener('click', () => {
     const view = button.dataset.forecastView;
-    selectForecastView(view === forecastWorkspaceView ? 'best' : view);
+    if (view !== forecastWorkspaceView) selectForecastView(view);
   });
 });
 document.getElementById('fcDetailAnalysis').addEventListener('click', () => {
@@ -200,7 +200,7 @@ document.getElementById('fcDetailAnalysis').addEventListener('click', () => {
   if (!stationId) return;
   document.getElementById('fcDetailDialog').close();
   document.querySelector('[data-tab="validation"]').click();
-  renderStationEvidence(stationId);
+  selectAnalysisStation(stationId, document.getElementById('fcDetailTitle').textContent);
 });
 document.getElementById('fcDetailModel').addEventListener('change', renderForecastStation);
 document.getElementById('fcDetailClose').addEventListener('click', () => document.getElementById('fcDetailDialog').close());

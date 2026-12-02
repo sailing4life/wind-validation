@@ -17,7 +17,7 @@ function setup() {
     },
   });
   const source = readFileSync(path.join(__dirname, '../app/static/timezone.js'), 'utf8');
-  return {appTime: vm.runInContext(source + '\nappTime', context), plots, relayouts};
+  return {appTime: vm.runInContext(source + '\nappTime', context), plots, relayouts, context};
 }
 
 test('the existing SSL rio name selects race time and handles the UTC date rollover', () => {
@@ -60,4 +60,25 @@ test('Plotly uses UTC positions across a daylight-saving fold and shows the sele
   handlers.plotly_relayout({'xaxis.range[0]': '2026-10-25 00:45:00', 'xaxis.range[1]': '2026-10-25 01:15:00'});
   assert.equal(relayouts.length, 1);
   assert.ok(relayouts[0]['xaxis.tickvals'].every(time => time >= Date.parse('2026-10-25T00:45:00Z')));
+});
+
+test('race shading requires an active window with visible data coverage and leaves existing shapes intact', async () => {
+  const {appTime, plots, context} = setup();
+  const graph = {id: 'fcBestChart', on() {}};
+  const x = ['2026-12-07T15:00:00Z', '2026-12-07T16:00:00Z', '2026-12-07T17:00:00Z'];
+  const race = {start: x[1], end: '2026-12-07T18:00:00Z'};
+  const shape = {type: 'line'};
+  context.rioRaceForecastContext = () => ({saved: race, active: null});
+  await appTime.plot(graph, [{type: 'scatter', x, y: [5, 6, 7]}], {shapes: [shape]}, {});
+  assert.equal(plots.at(-1).layout.shapes.length, 1);
+
+  context.rioRaceForecastContext = () => ({saved: race, active: race});
+  await appTime.plot(graph, [{type: 'scatter', x, y: [5, null, null]}], {shapes: [shape]}, {});
+  assert.equal(plots.at(-1).layout.shapes.length, 1);
+
+  await appTime.plot(graph, [{type: 'scatter', x, y: [5, 6, 7]}], {shapes: [shape]}, {});
+  const [existing, shaded] = plots.at(-1).layout.shapes;
+  assert.equal(existing, shape);
+  assert.equal(shaded.x0, Date.parse(x[1]));
+  assert.equal(shaded.x1, Date.parse(x[2]));
 });

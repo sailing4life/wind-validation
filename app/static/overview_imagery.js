@@ -8,8 +8,14 @@
 
   let panel;
   let preview;
+  let satelliteTime;
+  let satelliteExpand;
+  let satelliteDialog;
+  let satelliteDialogImage;
+  let satelliteDialogTime;
   let satelliteView;
   let satelliteStatus;
+  let satelliteFrame;
   let radarToggle;
   let radarStatus;
   let radarFrame;
@@ -45,12 +51,58 @@
     }
   }
 
+  function renderSatelliteTime() {
+    const time = satelliteFrame?.observedUtc;
+    satelliteTime.hidden = !time;
+    if (time) {
+      const zone = appTime.label();
+      satelliteTime.dateTime = time;
+      satelliteTime.textContent = `${appTime.format(time)} ${zone.startsWith('Rio ·') ? 'Rio' : zone}`;
+      satelliteDialogTime.textContent = `${appTime.format(time)} · ${zone}`;
+    } else {
+      satelliteDialogTime.textContent = 'Observation time appears in UTC on the image.';
+    }
+  }
+
+  function renderSatelliteDialog() {
+    satelliteDialogImage.src = satelliteFrame.url;
+    satelliteDialogImage.alt = satelliteFrame.alt;
+    renderSatelliteTime();
+  }
+
+  function removeSatellite() {
+    if (satelliteDialog.open) satelliteDialog.close();
+    preview.querySelector('img')?.remove();
+    if (satelliteFrame) URL.revokeObjectURL(satelliteFrame.url);
+    satelliteFrame = null;
+    satelliteExpand.hidden = true;
+    renderSatelliteTime();
+  }
+
   function mount(element) {
     panel = element;
     const header = add(panel, 'header', '', 'overview-imagery-header');
-    const heading = add(header, 'h2', 'Satellite');
+    const title = add(header, 'div', '', 'overview-imagery-title');
+    const heading = add(title, 'h2', 'Satellite');
     heading.id = 'overviewImageryHeading';
-    const controls = add(header, 'div', '', 'overview-imagery-controls');
+    add(title, 'p', 'GOES‑19 · GeoColor');
+    satelliteTime = add(header, 'time', '', 'overview-imagery-time');
+    satelliteTime.id = 'overviewSatelliteTime';
+    satelliteTime.hidden = true;
+
+    preview = add(panel, 'div', '', 'overview-satellite-frame');
+    preview.id = 'overviewSatelliteFrame';
+    satelliteStatus = add(preview, 'p', 'Loading satellite image…', 'overview-satellite-status');
+    satelliteStatus.setAttribute('role', 'status');
+    satelliteExpand = add(preview, 'button', '', 'overview-satellite-expand');
+    satelliteExpand.type = 'button';
+    satelliteExpand.hidden = true;
+    satelliteExpand.setAttribute('aria-label', 'Enlarge satellite image');
+    satelliteExpand.setAttribute('aria-haspopup', 'dialog');
+    satelliteExpand.setAttribute('aria-controls', 'overviewSatelliteDialog');
+    add(satelliteExpand, 'span', '⤢').setAttribute('aria-hidden', 'true');
+
+    const controls = add(panel, 'div', '', 'overview-imagery-controls');
     satelliteView = add(controls, 'select');
     satelliteView.id = 'overviewSatelliteView';
     satelliteView.setAttribute('aria-label', 'Satellite view');
@@ -64,10 +116,26 @@
     radarToggle.setAttribute('aria-describedby', 'overviewRadarStatus');
     add(toggleLabel, 'span', 'Radar on map');
 
-    preview = add(panel, 'div', '', 'overview-satellite-frame');
-    preview.id = 'overviewSatelliteFrame';
-    satelliteStatus = add(preview, 'p', 'Loading satellite image…', 'overview-satellite-status');
-    satelliteStatus.setAttribute('role', 'status');
+    satelliteDialog = add(panel, 'dialog', '', 'overview-satellite-dialog');
+    satelliteDialog.id = 'overviewSatelliteDialog';
+    satelliteDialog.setAttribute('aria-labelledby', 'overviewSatelliteDialogTitle');
+    satelliteDialog.setAttribute('aria-describedby', 'overviewSatelliteDialogTime');
+    const dialogHeader = add(satelliteDialog, 'div', '', 'overview-satellite-dialog-header');
+    add(dialogHeader, 'h2', 'Satellite image').id = 'overviewSatelliteDialogTitle';
+    const closeForm = add(dialogHeader, 'form');
+    closeForm.method = 'dialog';
+    const close = add(closeForm, 'button', 'Close', 'btn-secondary');
+    close.type = 'submit';
+    close.autofocus = true;
+    satelliteDialogTime = add(satelliteDialog, 'p');
+    satelliteDialogTime.id = 'overviewSatelliteDialogTime';
+    satelliteDialogImage = add(satelliteDialog, 'img');
+    satelliteDialog.addEventListener('close', () => satelliteDialogImage.removeAttribute('src'));
+    satelliteExpand.addEventListener('click', () => {
+      if (!satelliteFrame || satelliteDialog.open) return;
+      renderSatelliteDialog();
+      satelliteDialog.showModal();
+    });
 
     const links = add(panel, 'div', '', 'overview-imagery-links');
     sourceLink(links, SATELLITE_SOURCE, 'CIRA / NOAA GOES‑19');
@@ -81,7 +149,7 @@
     satelliteView.addEventListener('change', () => {
       satelliteRevision++;
       satelliteCheckedAt = 0;
-      preview.querySelector('img')?.remove();
+      removeSatellite();
       satelliteStatus.textContent = 'Loading satellite image…';
       satelliteStatus.hidden = false;
       refresh();
@@ -97,7 +165,10 @@
         renderRadarStatus();
       }
     });
-    appTime.onChange(renderRadarStatus);
+    appTime.onChange(() => {
+      renderSatelliteTime();
+      renderRadarStatus();
+    });
     if (typeof IntersectionObserver === 'function') {
       const observer = new IntersectionObserver(([entry]) => {
         onScreen = entry.isIntersecting;
@@ -109,31 +180,54 @@
     setInterval(refresh, 60000);
   }
 
-  function refreshSatellite(now) {
+  function satelliteUnavailable(revision) {
+    if (revision !== satelliteRevision) return;
+    satelliteStatus.textContent = satelliteFrame ? 'Could not refresh the satellite image.' : 'Satellite image unavailable.';
+    satelliteStatus.hidden = false;
+  }
+
+  async function refreshSatellite(now) {
     if (now - satelliteCheckedAt < SATELLITE_INTERVAL) return;
     satelliteCheckedAt = now;
     const revision = ++satelliteRevision;
     const view = satelliteView.value;
-    const nextImage = document.createElement('img');
-    nextImage.alt = view === 'rio'
+    const alt = view === 'rio'
       ? 'Detail of the GOES‑19 GeoColor image with Rio de Janeiro marked. The observation time is printed on the image in UTC.'
       : 'GOES‑19 GeoColor satellite image of southern South America. The observation time is printed on the image in UTC.';
-    nextImage.decoding = 'async';
-    nextImage.addEventListener('load', () => {
+    try {
+      const response = await fetch(`${SATELLITE_URL}?view=${view}&v=${Math.floor(now / SATELLITE_INTERVAL)}`);
+      if (!response.ok) throw new Error('Satellite request failed');
+      const image = await response.blob();
       if (revision !== satelliteRevision) return;
-      preview.querySelector('img')?.remove();
-      preview.prepend(nextImage);
-      satelliteStatus.hidden = true;
-    }, {once: true});
-    nextImage.addEventListener('error', () => {
-      if (revision !== satelliteRevision) return;
-      const retained = !!preview.querySelector('img');
-      satelliteStatus.textContent = retained
-        ? 'Could not refresh the satellite image.'
-        : 'Satellite image unavailable.';
-      satelliteStatus.hidden = false;
-    }, {once: true});
-    nextImage.src = `${SATELLITE_URL}?view=${view}&v=${Math.floor(now / SATELLITE_INTERVAL)}`;
+      const time = appTime.parse(response.headers.get('X-Observation-Time'));
+      const observedUtc = Number.isFinite(time.getTime()) ? time.toISOString() : null;
+      const url = URL.createObjectURL(image);
+      const nextImage = document.createElement('img');
+      nextImage.alt = alt;
+      nextImage.decoding = 'async';
+      nextImage.addEventListener('load', () => {
+        if (revision !== satelliteRevision) {
+          URL.revokeObjectURL(url);
+          return;
+        }
+        const previousUrl = satelliteFrame?.url;
+        preview.querySelector('img')?.remove();
+        preview.prepend(nextImage);
+        satelliteFrame = {url, alt, observedUtc};
+        satelliteExpand.hidden = false;
+        satelliteStatus.hidden = true;
+        if (satelliteDialog.open) renderSatelliteDialog();
+        else renderSatelliteTime();
+        if (previousUrl) URL.revokeObjectURL(previousUrl);
+      }, {once: true});
+      nextImage.addEventListener('error', () => {
+        URL.revokeObjectURL(url);
+        satelliteUnavailable(revision);
+      }, {once: true});
+      nextImage.src = url;
+    } catch {
+      satelliteUnavailable(revision);
+    }
   }
 
   async function refreshRadar(now) {
@@ -182,6 +276,7 @@
     if (!element) return;
     element.hidden = !appTime.isRio(location);
     if (element.hidden) {
+      if (satelliteDialog?.open) satelliteDialog.close();
       if (radarToggle?.checked) {
         radarToggle.checked = false;
         radarRevision++;

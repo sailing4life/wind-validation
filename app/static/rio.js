@@ -22,6 +22,12 @@
   let locationKey = null;
   let windowUtc = null;
   let forecast = null;
+  const raceForecastMessages = {
+    unset: 'Choose a race window to compare the models.',
+    past: 'The saved race window has ended. Choose new race times to compare the current forecast.',
+    unavailable: 'Load a forecast to compare the models for this race window.',
+    outside: 'No loaded wind forecast has values in the selected race window.',
+  };
 
   function venueDateTime(instant) {
     const parts = Object.fromEntries(venueClock.formatToParts(instant).map(part => [part.type, part.value]));
@@ -62,14 +68,16 @@
     return {date: venueDateTime(Date.now()).slice(0, 10), from: '', to: ''};
   }
 
-  function updateStatus() {
-    status.textContent = windowUtc
-      ? `${appTime.format(windowUtc.start)} → ${appTime.format(windowUtc.end)} (${appTime.label()})`
-      : 'Set the race date and times in Rio time.';
+  function updateStatus({saved, status: state}) {
+    if (!saved) {
+      status.textContent = 'Set the race date and times in Rio time.';
+      return;
+    }
+    const dates = `${appTime.format(saved.start)} → ${appTime.format(saved.end)} (${appTime.label()})`;
+    status.textContent = raceForecastMessages[state] ? `${dates} · ${raceForecastMessages[state]}` : dates;
   }
 
   function notifyWindowChanged() {
-    updateStatus();
     renderForecast();
     document.dispatchEvent(new CustomEvent('rio-race-window-change', {detail: getWindow()}));
   }
@@ -101,12 +109,30 @@
     }
     fromInput.value = '';
     toInput.value = '';
+    dateInput.value = venueDateTime(Date.now()).slice(0, 10);
     windowUtc = null;
     notifyWindowChanged();
   }
 
   function getWindow() {
     return windowUtc ? {...windowUtc} : null;
+  }
+
+  // Keep the saved window available for Briefing and historical work. A live
+  // forecast uses it only while it is relevant to the selected model data.
+  function forecastWindow(series = forecast?.models) {
+    const saved = getWindow();
+    if (!saved) return {saved, active: null, status: 'unset'};
+    const start = Date.parse(saved.start);
+    const end = Date.parse(saved.end);
+    if (end < Date.now()) return {saved, active: null, status: 'past'};
+    const modelsWithHours = (Array.isArray(series) ? series : [series]).filter(model => model?.hours?.length);
+    if (!modelsWithHours.length) return {saved, active: null, status: 'unavailable'};
+    const covered = modelsWithHours.some(model => model.hours.some(hour => {
+      const time = appTime.parse(hour.time_utc).getTime();
+      return time >= start && time <= end && Number.isFinite(hour.corrected_ws_ms ?? hour.ws_ms);
+    }));
+    return covered ? {saved, active: saved, status: 'active'} : {saved, active: null, status: 'outside'};
   }
 
   function renderLocation(location) {
@@ -130,7 +156,6 @@
     fromInput.value = saved.from;
     toInput.value = saved.to;
     windowUtc = toUtcWindow(saved);
-    updateStatus();
     renderForecast();
   }
 
@@ -203,15 +228,17 @@
   function renderForecast(data = forecast) {
     forecast = data;
     if (!locationKey || !forecastContent) return;
+    const context = forecastWindow();
+    updateStatus(context);
     forecastContent.replaceChildren();
-    if (!windowUtc || !data) {
-      const message = windowUtc ? 'Load a forecast to compare the models for this race window.' : 'Choose a race window to compare the models.';
-      forecastContent.append(makeElement('p', message, 'fc-empty'));
+    const {active, status: state} = context;
+    if (!active) {
+      forecastContent.append(makeElement('p', raceForecastMessages[state], 'fc-empty'));
       return;
     }
 
-    const start = Date.parse(windowUtc.start);
-    const end = Date.parse(windowUtc.end);
+    const start = Date.parse(active.start);
+    const end = Date.parse(active.end);
     const models = new Map((data.models || []).map(series => [series.model_id, series]));
     const ids = [...new Set([...Object.keys(modelLabels), ...models.keys()])];
     const hoursByModel = new Map(ids.map(id => [id, inWindow(models.get(id), start, end)]));
@@ -264,6 +291,7 @@
   }
 
   globalThis.rioRaceWindow = getWindow;
+  globalThis.rioRaceForecastContext = forecastWindow;
   globalThis.renderRioLocation = renderLocation;
   globalThis.renderRioForecast = renderForecast;
   if (!controls) return;
@@ -271,7 +299,6 @@
   document.getElementById('rioRaceClear').addEventListener('click', clearWindow);
   appTime.onChange(() => {
     if (!locationKey) return;
-    updateStatus();
     renderForecast();
   });
 })();

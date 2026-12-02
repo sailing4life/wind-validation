@@ -926,7 +926,10 @@ async def overview_satellite(view: Literal["rio", "regional"] = "regional") -> R
     image = await satellite_image(view)
     if image is None:
         raise HTTPException(status_code=503, detail="GOES-19 image unavailable")
-    return Response(image, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=120"})
+    headers = {"Cache-Control": "public, max-age=120"}
+    if image.observation_time:
+        headers["X-Observation-Time"] = image.observation_time.isoformat()
+    return Response(image.content, media_type="image/jpeg", headers=headers)
 
 
 @app.get("/api/rio/pressure-image/{filename}")
