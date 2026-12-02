@@ -5,7 +5,7 @@ from unittest.mock import Mock
 import httpx
 import pytest
 
-from app.adapters import RIO_METAR_STATIONS, MetarAdapter
+from app.adapters import RIO_METAR_STATIONS, MetarAdapter, MetarWindReport
 from app.catalog import default_model_catalog, select_candidate_models
 from app.config import Settings
 from app.domain import ForecastValue, Observation
@@ -63,27 +63,87 @@ def test_rio_metar_falls_back_to_the_real_report_time_and_gust(monkeypatch):
     assert rows[0].gust_ms == pytest.approx(20 * 0.514444)
 
 
+def test_latest_rio_metars_keep_north_and_variable_speed(monkeypatch):
+    client = httpx.Client
+    requested_hosts = []
+
+    def upstream(request):
+        requested_hosts.append(request.url.host)
+        if request.url.host == "aviationweather.gov":
+            return httpx.Response(200, json=[
+                {"icaoId": "SBRJ", "obsTime": "2026-12-07T14:30:00Z", "wdir": 360, "wspd": 6},
+                {"icaoId": "SBGL", "obsTime": "2026-12-07T14:00:00Z", "wdir": 60, "wspd": 4},
+            ])
+        assert request.url.path.endswith("/SBGL.TXT")
+        return httpx.Response(200, text="2026/12/07 15:00\nSBGL 071500Z VRB02KT 9000 FEW023\n")
+
+    monkeypatch.setattr("app.adapters.httpx.Client", lambda **kwargs: client(
+        transport=httpx.MockTransport(upstream), **kwargs,
+    ))
+    adapter = MetarAdapter(Settings())
+    station_ids = {station.station_id for station in RIO_METAR_STATIONS}
+    start = NOW - timedelta(hours=4)
+    reports = adapter.get_wind_reports(station_ids, start, NOW)
+    north = next(row for row in reports if row.station_id == "METAR_SBRJ")
+    variable = next(row for row in reports if row.station_id == "METAR_SBGL" and row.time_utc == NOW)
+    assert north.wd_deg == 0
+    assert variable.wd_deg is None
+    assert variable.ws_ms == pytest.approx(2 * 0.514444)
+    assert variable.as_observation("metar") is None
+    assert north.as_observation("metar").wd_deg == 0
+    assert requested_hosts == ["aviationweather.gov", "tgftp.nws.noaa.gov"]
+
+
 def test_rio_now_shares_one_station_poll_and_keeps_original_time(monkeypatch):
     broker = ObservationBroker(InMemoryRepository(), Settings())
     station = RIO_METAR_STATIONS[0]
     observation_at = datetime.now(UTC) - timedelta(minutes=20)
     earlier = observation_at - timedelta(hours=1)
     fetch = Mock(return_value=[
-        Observation(station.station_id, station.source, observation_at, 7, 120),
-        Observation(station.station_id, station.source, earlier, 5, 90),
+        MetarWindReport(station.station_id, observation_at, 7, None, None),
+        MetarWindReport(station.station_id, earlier, 5, 90, None),
     ])
-    monkeypatch.setattr(broker._metar, "get_obs", fetch)
+    monkeypatch.setattr(broker._metar, "get_wind_reports", fetch)
     first = broker.rio_now(*RIO, 20)
     second = broker.rio_now(station.lat, station.lon, 1)
     assert first["observation_points"] == second["observation_points"]
     point, = first["observation_points"]
     assert point["time_utc"] == observation_at
+    assert point["ws_ms"] == 7 and point["wd_deg"] is None and point["direction_variable"]
+    assert first["checked_at_utc"] == second["checked_at_utc"] > observation_at
     assert not point.get("context_only")
     assert first["observation_history"] == second["observation_history"]
     assert [sample["time_utc"] for sample in first["observation_history"][station.station_id]] == [
         earlier, observation_at,
     ]
     fetch.assert_called_once()
+
+
+def test_rio_metar_archive_preserves_history_and_never_stores_variable_as_vector(monkeypatch):
+    observed_at = datetime.now(UTC) - timedelta(minutes=5)
+    wind = MetarWindReport("METAR_SBRJ", observed_at, 5, 0, None)
+    variable = MetarWindReport("METAR_SBRJ", observed_at + timedelta(minutes=1), 2, None, None)
+    old = Observation("METAR_SBRJ", "metar", observed_at - timedelta(hours=2), 3, 70)
+    stored = [old]
+    store = SimpleNamespace(
+        load_observations=Mock(side_effect=lambda *args, **kwargs: list(stored)),
+        save_observations=Mock(side_effect=stored.extend),
+    )
+    broker = ObservationBroker(InMemoryRepository(), Settings(), store=store)
+    monkeypatch.setattr(broker._metar, "get_wind_reports", Mock(return_value=[wind, variable]))
+    live = broker.rio_now(*RIO, 30)
+    assert live["observation_points"][0]["time_utc"] == variable.time_utc
+    assert [row["time_utc"] for row in live["observation_history"]["METAR_SBRJ"]] == [
+        old.time_utc, wind.time_utc, variable.time_utc,
+    ]
+    assert [item.time_utc for item in stored] == [old.time_utc, wind.time_utc]
+
+    monkeypatch.setattr(broker, "_source_order", lambda country: [])
+    paused, sources = broker.get_observations(
+        "BR", {"METAR_SBRJ"}, observed_at - timedelta(hours=3), observed_at + timedelta(minutes=2),
+    )
+    assert [item.time_utc for item in paused] == [old.time_utc, wind.time_utc]
+    assert sources == ["metar"]
 
 
 def test_rio_airport_pairs_correct_the_forecast_without_blending_experimental_runs(monkeypatch):

@@ -39,6 +39,11 @@ class PostgresStore:
                     );
                     CREATE INDEX IF NOT EXISTS observations_station_time_idx ON observations (station_id, time_utc DESC);
                     ALTER TABLE observations ADD COLUMN IF NOT EXISTS gust_ms DOUBLE PRECISION;
+                    CREATE TABLE IF NOT EXISTS rio_coastal_wind (
+                        station_id TEXT NOT NULL, time_utc TIMESTAMPTZ NOT NULL,
+                        ws_ms DOUBLE PRECISION NOT NULL, wd_deg DOUBLE PRECISION,
+                        PRIMARY KEY (station_id, time_utc)
+                    );
                     CREATE TABLE IF NOT EXISTS forecast_runs (
                         model_id TEXT NOT NULL, run_time_utc TIMESTAMPTZ NOT NULL, valid_time_utc TIMESTAMPTZ NOT NULL,
                         lat DOUBLE PRECISION NOT NULL, lon DOUBLE PRECISION NOT NULL,
@@ -106,6 +111,72 @@ class PostgresStore:
                 """, values)
         except Exception:
             logger.exception("Could not archive observations")
+
+    def load_observations(
+        self, station_ids: set[str], start: datetime, end: datetime, *, source: str | None = None,
+    ) -> list[Observation]:
+        if not self.enabled or not station_ids:
+            return []
+        sql = """
+            SELECT station_id, source, time_utc, ws_ms, wd_deg, qc_passed, qc_flags, gust_ms
+            FROM observations WHERE station_id = ANY(%s) AND time_utc BETWEEN %s AND %s AND qc_passed
+        """
+        params = (sorted(station_ids), start, end)
+        if source is not None:
+            sql += " AND source = %s"
+            params += (source,)
+        try:
+            with self._connect() as conn, conn.cursor() as cur:
+                cur.execute(sql + " ORDER BY time_utc", params)
+                return [Observation(*row) for row in cur.fetchall()]
+        except Exception:
+            logger.exception("Could not load archived observations")
+            return []
+
+    def save_rio_coastal_wind(self, history: dict[str, list[dict]]) -> None:
+        if not self.enabled:
+            return
+        values = [(station, row["time_utc"], row["obs_ws_ms"], row["obs_wd_deg"])
+                  for station, rows in history.items() for row in rows]
+        if not values:
+            return
+        try:
+            with self._connect() as conn, conn.cursor() as cur:
+                cur.executemany("""
+                    INSERT INTO rio_coastal_wind (station_id, time_utc, ws_ms, wd_deg) VALUES (%s,%s,%s,%s)
+                    ON CONFLICT (station_id, time_utc) DO UPDATE SET
+                      ws_ms = EXCLUDED.ws_ms, wd_deg = COALESCE(EXCLUDED.wd_deg, rio_coastal_wind.wd_deg)
+                """, values)
+        except Exception:
+            logger.exception("Could not archive native Rio coastal winds")
+
+    def load_rio_coastal_wind(
+        self, station_ids: set[str], start: datetime, end: datetime,
+    ) -> dict[str, list[dict]]:
+        if not self.enabled or not station_ids:
+            return {}
+        try:
+            with self._connect() as conn, conn.cursor() as cur:
+                ids = sorted(station_ids)
+                cur.execute("""
+                    SELECT DISTINCT ON (station_id, time_utc) station_id, time_utc, ws_ms, wd_deg FROM (
+                        SELECT station_id, time_utc, ws_ms, wd_deg, 0 AS priority FROM rio_coastal_wind
+                        WHERE station_id = ANY(%s) AND time_utc BETWEEN %s AND %s
+                        UNION ALL
+                        SELECT station_id, time_utc, ws_ms, wd_deg, 1 AS priority FROM observations
+                        WHERE source = 'portosrio_sma' AND qc_passed
+                          AND station_id = ANY(%s) AND time_utc BETWEEN %s AND %s
+                    ) readings ORDER BY station_id, time_utc, wd_deg IS NULL, priority
+                """, (ids, start, end, ids, start, end))
+                history: dict[str, list[dict]] = {}
+                for station, stamp, speed, direction in cur.fetchall():
+                    history.setdefault(station, []).append({
+                        "time_utc": stamp, "obs_ws_ms": speed, "obs_wd_deg": direction,
+                    })
+                return history
+        except Exception:
+            logger.exception("Could not load archived Rio coastal winds")
+            return {}
 
     def save_forecasts(self, rows: Iterable[ForecastValue], *, raise_on_error: bool = False) -> None:
         rows = list(rows)

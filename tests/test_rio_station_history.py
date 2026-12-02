@@ -10,6 +10,8 @@ from app.config import Settings
 from app.domain import ForecastValue, Station
 from app.monitoring import LocationMonitoringService
 from app.observation_broker import ObservationBroker
+from app.repositories import InMemoryRepository
+from app.services import ValidationService
 
 
 def test_station_history_uses_only_exact_causal_archives(monkeypatch):
@@ -48,16 +50,19 @@ def test_station_history_uses_only_exact_causal_archives(monkeypatch):
     ]))
     monkeypatch.setattr(main, "store", store)
 
-    async def coastal_sample():
-        return {"buoys": [
-            {"id": "RJ-4", "wind_history": [{"time_utc": obs_time, "obs_ws_ms": 5, "obs_wd_deg": 20}]},
-            {"id": "SANTA-CRUZ", "wind_history": []},
-        ]}
+    sample = {"time_utc": obs_time, "obs_ws_ms": 5, "obs_wd_deg": 20}
 
-    monkeypatch.setattr(rio_buoys, "rio_buoys", coastal_sample)
+    def coastal_sample(station_ids, start, end, archive):
+        assert (start, end, archive) == (now - timedelta(hours=12), now, store)
+        return {"RJ-4": [sample]} if station_ids == {"RJ-4"} else {}
+
+    monkeypatch.setattr(rio_buoys, "rio_wind_history", coastal_sample)
     client = TestClient(main.app)
     response = client.get("/api/rio/station-history/RJ-4")
     assert response.status_code == 200
+    observation, = response.json()["observations"]
+    assert datetime.fromisoformat(observation.pop("time_utc")) == obs_time
+    assert observation == {"obs_ws_ms": 5, "obs_wd_deg": 20}
     point, = response.json()["points"]
     assert datetime.fromisoformat(point.pop("time_utc")) == obs_time
     assert point == {"gfs_global": 6.0, "model_wd_deg": {"gfs_global": 0.0}}
@@ -68,7 +73,7 @@ def test_station_history_uses_only_exact_causal_archives(monkeypatch):
     assert {"gfs_global", "icon_global", "ecmwf_global"} <= set(models)
     assert (start, end, lat, lon) == (obs_time, now, *coords)
     assert store.load_forecasts.call_args.kwargs == {"radius_km": 0, "limit": 4096}
-    assert client.get("/api/rio/station-history/SANTA-CRUZ").json() == {"points": []}
+    assert client.get("/api/rio/station-history/SANTA-CRUZ").json() == {"points": [], "observations": []}
     assert client.get("/api/rio/station-history/RJ-3").status_code == 404
     assert store.load_forecasts.call_count == 1
 
@@ -96,3 +101,31 @@ def test_rio_monitoring_collects_forecasts_at_airport_and_coastal_stations(monke
     assert all(set(call.args[1]) == expected_coords for call in source.fetch_forecast_with_extras.call_args_list)
     assert {station.station_id for station in repo.stations} == {airport.station_id, *rio_buoys.RIO_WIND_STATIONS}
     metar.list_stations.assert_called_once_with(repo, location["lat"], location["lon"], 30)
+
+
+def test_analysis_uses_older_coastal_speed_when_direction_was_not_reported(monkeypatch):
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return now.astimezone(tz)
+
+    now = datetime(2026, 12, 2, 14, tzinfo=UTC)
+    monkeypatch.setattr("app.services.datetime", FixedClock)
+    station = next(item for item in rio_buoys.rio_calibration_stations(-22.9249, -43.1433, 50)
+                   if item.station_id == "SANTA-CRUZ")
+    bucket = now - timedelta(hours=25)
+    native = {"SANTA-CRUZ": [
+        {"time_utc": bucket + timedelta(minutes=5), "obs_ws_ms": 3.0, "obs_wd_deg": None},
+        {"time_utc": bucket + timedelta(minutes=10), "obs_ws_ms": 5.0, "obs_wd_deg": None},
+    ]}
+    broker = SimpleNamespace(
+        list_stations=lambda *_: [station],
+        get_observations=lambda *_: ([], []),
+        coastal_wind_history=Mock(return_value=native),
+    )
+    service = ValidationService(InMemoryRepository(), broker, None, Settings())
+    result = service.validate_point(-22.9249, -43.1433, 48, 50, fetch_historical_forecasts=False)
+    point = next(point for point in result["station_series"][0]["points"] if point["time_utc"] == bucket)
+    assert point["obs_ws_ms"] == 4.0
+    assert point["obs_wd_deg"] is None
+    assert all(model["n_samples"] == 0 for model in result["models"])

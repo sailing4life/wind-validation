@@ -133,6 +133,15 @@ function currentRioObservationPoints() {
   return rioPointSelected() ? rioObservationData?.observation_points || [] : [];
 }
 
+function rioAirportCheckText(data) {
+  const check = Date.parse(data?.checked_at_utc);
+  if (!Number.isFinite(check)) return '';
+  const recent = (data.observation_points || []).some(report =>
+    Date.now() - Date.parse(report.time_utc) <= (data.fresh_for_minutes || 90) * 60000);
+  const checkedAt = appTime.format(check, {hour: '2-digit', minute: '2-digit'});
+  return `METAR feed checked ${checkedAt} · ${appTime.label()}${recent ? '' : ' · No recent airport reports'}`;
+}
+
 async function refreshRioObservations() {
   if (!rioPointSelected()) return;
   const version = locationSelectionVersion;
@@ -142,15 +151,12 @@ async function refreshRioObservations() {
   const query = new URLSearchParams({ lat: latInput.value, lon: lonInput.value, radius_km: radiusInput.value });
   try {
     const response = await fetch(`/api/rio/observations?${query}`);
-    if (!response.ok) throw new Error('Coastal observations unavailable');
+    if (!response.ok) throw new Error('Rio observations unavailable');
     const data = await response.json();
     if (version !== locationSelectionVersion || !rioPointSelected()) return;
     rioObservationData = data;
     globalThis.overviewMap?.renderCoastal(data);
-    const freshCount = (data.observation_points || []).filter(p =>
-      Date.now() - Date.parse(p.time_utc) <= (data.fresh_for_minutes || 90) * 60000).length;
-    status.textContent = freshCount ? ''
-      : 'The live airport feed returned no recent reports within the selected radius.';
+    status.textContent = rioAirportCheckText(data);
     renderNowStations(_forecastValidation);
   } catch (_) {
     if (version !== locationSelectionVersion || !rioPointSelected()) return;
@@ -327,10 +333,15 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 setInterval(() => { if (!document.hidden && selectedLocationRecord?.monitoring_enabled) loadLocationSnapshot(); }, 60000);
 setInterval(() => { if (!document.hidden) refreshRioObservations(); }, 300000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshRioObservations(); });
 
 document.getElementById('rioTimeZone')?.addEventListener('change', e => {
   appTime.setMode(e.target.value);
   refreshRioTimeLabels();
+  const nowStatus = document.getElementById('fcRioNowStatus');
+  if (nowStatus?.textContent.startsWith('METAR feed checked ') && rioObservationData) {
+    nowStatus.textContent = rioAirportCheckText(rioObservationData);
+  }
   renderRioForecast();
   if (!forecastData) renderNowStations(_forecastValidation);
   if (typeof fcRefreshTimeLabels === 'function') fcRefreshTimeLabels();
@@ -488,7 +499,7 @@ function analysisTickIndices(count, width) {
   return Array.from({length: ticks}, (_, index) => Math.round(index * (count - 1) / (ticks - 1)));
 }
 
-function drawLineChart(canvas, cssH, obsVals, modelLines, times, { minY, maxY, yTicks, yLabel }) {
+function drawLineChart(canvas, cssH, obsVals, modelLines, times, { minY, maxY, yTicks, yLabel, observationDots = false }) {
   const { ctx, cssW } = setupCanvas(canvas, cssH);
   const pad = { left: 42, right: 10, top: 10, bottom: 36 };
   const W = cssW - pad.left - pad.right;
@@ -534,7 +545,7 @@ function drawLineChart(canvas, cssH, obsVals, modelLines, times, { minY, maxY, y
     ctx.fillText(label, x, pad.top + H + 14);
   });
 
-  function drawLine(vals, color, lineWidth) {
+  function drawLine(vals, color, lineWidth, showDots = false) {
     ctx.strokeStyle = color;
     ctx.lineWidth   = lineWidth;
     ctx.setLineDash([]);
@@ -550,7 +561,7 @@ function drawLineChart(canvas, cssH, obsVals, modelLines, times, { minY, maxY, y
     ctx.stroke();
     ctx.fillStyle = color;
     vals.forEach((value, i) => {
-      if (value == null || vals[i - 1] != null || vals[i + 1] != null) return;
+      if (value == null || (!showDots && (vals[i - 1] != null || vals[i + 1] != null))) return;
       ctx.beginPath();
       ctx.arc(xAt(i), yAt(Math.max(minY, Math.min(maxY, value))), 2.4, 0, Math.PI * 2);
       ctx.fill();
@@ -570,7 +581,7 @@ function drawLineChart(canvas, cssH, obsVals, modelLines, times, { minY, maxY, y
     });
   });
   // obs line (slightly thicker, on top)
-  if (obsVals.some(v => v != null)) drawLine(obsVals, "#16a34a", 2.2);
+  if (obsVals.some(v => v != null)) drawLine(obsVals, "#16a34a", 2.2, observationDots);
   drawRunDiamonds(ctx, modelLines, xAt, v => yAt(Math.max(minY, Math.min(maxY, v))));
 
   // crosshair
@@ -680,12 +691,15 @@ function currentAnalysisSeries() {
 }
 
 function analysisStationLabel(id) {
-  return analysisStationNames.get(id) || id;
+  return analysisStationNames.get(id) || rioObservationData?.buoys?.find(station => station.id === id)?.name || id;
 }
 
 function refreshAnalysisControls() {
   if (!analysisStationSelect) return;
-  const stations = new Set(latestStationSeries.map(station => station.station_id));
+  const stations = new Set([
+    ...latestStationSeries.map(station => station.station_id),
+    ...(currentAnalysis?.stations_used || []).map(station => station.station_id),
+  ]);
   if (analysisStationId) stations.add(analysisStationId);
   analysisStationSelect.replaceChildren(
     new Option('Forecast pin', 'pin'),
@@ -815,29 +829,52 @@ function selectAnalysisStation(stationId, label) {
   setAnalysisContext('obs', stationId);
 }
 
-function updateChartStatus(series) {
+function analysisTimelinePoints(series) {
+  return analysisStationId
+    ? latestStationSeries.find(station => station.station_id === analysisStationId)?.points || []
+    : series[0]?.points || [];
+}
+
+function updateChartStatus(series, points) {
   if (querySource === 'expedition') { chartStatus.textContent = ''; chartStatus.className = 'chart-status'; return; }
-  const points = series[0]?.points || [];
-  const lastObservation = points.findLast(point => Number.isFinite(point.obs_ws_ms) || Number.isFinite(point.obs_wd_deg));
   if (!points.length) {
-    chartStatus.textContent = analysisStationId ? 'Run analysis to load history for this station.' : 'Run analysis to load observations and archived forecasts.';
+    chartStatus.textContent = analysisStationId && currentAnalysis
+      ? 'This analysis did not return station history. Run analysis again to check for available reports.'
+      : 'Run analysis to load observations and archived forecasts.';
     chartStatus.className = 'chart-status';
     return;
   }
-  if (!lastObservation) {
+  const observed = points.filter(point => Number.isFinite(point.obs_ws_ms) || Number.isFinite(point.obs_wd_deg));
+  const last = observed.at(-1);
+  if (!last) {
     chartStatus.textContent = 'No observations in the loaded period.';
     chartStatus.className = 'chart-status warn';
     return;
   }
-  if (analysisStationId && !series.some(model => selectedModels.has(model.model_id) &&
-    model.points.some(point => Number.isFinite(point.model_ws_ms_obs) || Number.isFinite(point.model_wd_deg_obs)))) {
-    chartStatus.textContent = 'No enabled model has a forecast at this station for the loaded period. Select a model to check its coverage.';
-    chartStatus.className = 'chart-status warn';
-    return;
+  const messages = [];
+  let warn = false;
+  let lastTime = appTime.parse(last.time_utc).getTime();
+  if (analysisStationId) {
+    const first = observed[0];
+    const dateRange = first === last ? appTime.format(last.time_utc)
+      : `${appTime.format(first.time_utc)} → ${appTime.format(last.time_utc)}`;
+    messages.push(`${observed.length} ${observed.length === 1 ? 'hour' : 'hours'} with wind readings · ${dateRange}`);
+    const lastReport = currentAnalysis?.observation_points?.find(point => point.station_id === analysisStationId);
+    const exactTime = appTime.parse(lastReport?.time_utc).getTime();
+    if (Number.isFinite(exactTime) && exactTime >= lastTime) lastTime = exactTime;
+    if (!series.some(model => selectedModels.has(model.model_id) &&
+      model.points.some(point => Number.isFinite(point.model_ws_ms_obs) || Number.isFinite(point.model_wd_deg_obs)))) {
+      messages.push('No enabled forecast at this station.');
+      warn = true;
+    }
   }
-  const age = (Date.now() - appTime.parse(lastObservation.time_utc).getTime()) / 3_600_000;
-  chartStatus.textContent = age > 6 ? `Latest available observation was ${age.toFixed(1)} hours ago.` : '';
-  chartStatus.className = age > 6 ? 'chart-status warn' : 'chart-status';
+  const age = (Date.now() - lastTime) / 3_600_000;
+  if (age > 6) {
+    messages.push(`Latest observation in this analysis was ${age.toFixed(1)} h ago.`);
+    warn = true;
+  }
+  chartStatus.textContent = messages.join(' · ');
+  chartStatus.className = warn ? 'chart-status warn' : 'chart-status';
 }
 
 function analysisRunTime(point) {
@@ -854,13 +891,13 @@ function drawCharts() {
   const title = document.getElementById('analysisChartTitle');
   if (title) title.textContent = analysisStationId ? `Observed vs Forecast · ${analysisStationLabel(analysisStationId)}`
     : querySource === 'expedition' ? 'Expedition measurements vs forecast' : 'Observed vs Forecast';
-  const points = series[0]?.points || [];
+  const points = analysisTimelinePoints(series);
   if (!points.length) {
     for (const canvas of [timePlot, dirPlot]) canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
-    if (!runBtn.disabled && (!currentAnalysis || analysisStationId)) updateChartStatus(series);
+    if (!runBtn.disabled && (!currentAnalysis || analysisStationId)) updateChartStatus(series, points);
     return;
   }
-  if (!runBtn.disabled) updateChartStatus(series);
+  if (!runBtn.disabled) updateChartStatus(series, points);
 
   const wsField = analysisMode === 'pin' ? 'model_ws_ms' : 'model_ws_ms_obs';
   const wdField = analysisMode === 'pin' ? 'model_wd_deg' : 'model_wd_deg_obs';
@@ -893,7 +930,9 @@ function drawCharts() {
   const minY = errorMode ? -maxY : 0;
   const ticks = Array.from({length: (maxY - minY) / step + 1}, (_, i) => minY + i * step);
   const signed = value => `${errorMode && value > 0 ? '+' : ''}${value}`;
-  drawLineChart(timePlot, 208, obsSpeed, speedLines, times, {minY, maxY, yTicks: ticks, yLabel: signed});
+  drawLineChart(timePlot, 208, obsSpeed, speedLines, times, {
+    minY, maxY, yTicks: ticks, yLabel: signed, observationDots: !!analysisStationId,
+  });
 
   const compass = value => ({0: 'N', 90: 'E', 180: 'S', 270: 'W', 360: 'N'}[value]);
   const directionAxis = errorMode
@@ -1097,7 +1136,8 @@ const PAD_LEFT = 42, PAD_RIGHT = 10;
 
 function onChartMouseMove(e) {
   const series = currentAnalysisSeries();
-  const n = series[0]?.points.length || 0;
+  const points = analysisTimelinePoints(series);
+  const n = points.length;
   if (n === 0) return;
 
   const rect = e.currentTarget.getBoundingClientRect();
@@ -1108,7 +1148,7 @@ function onChartMouseMove(e) {
   const idx = Math.round(frac * (n - 1));
   const wsField = analysisMode === 'pin' ? 'model_ws_ms' : 'model_ws_ms_obs';
   const wdField = analysisMode === 'pin' ? 'model_wd_deg' : 'model_wd_deg_obs';
-  const point = series[0].points[idx];
+  const point = points[idx];
   const signed = value => errorMode && value > 0 ? '+' : '';
   const formatWind = (speed, direction) => [
     Number.isFinite(speed) ? `${signed(speed)}${(speed * MS_TO_KT).toFixed(1)} kt` : '',

@@ -7,6 +7,7 @@ import math
 import time
 from bisect import bisect_left
 from datetime import UTC, datetime, timedelta
+from itertools import pairwise
 from threading import Lock
 from zoneinfo import ZoneInfo
 
@@ -14,6 +15,7 @@ import httpx
 
 from .domain import Observation, Station
 from .geo import haversine_km
+from .storage import PostgresStore
 
 logger = logging.getLogger(__name__)
 PORTOS_RIO_SOURCE = "portosrio_sma"
@@ -98,6 +100,9 @@ _FIELDS = {
     },
 }
 _LOOKBACK = timedelta(hours=6)
+_BACKFILL_WINDOW = timedelta(hours=72)
+_BACKFILL_CACHE_SECONDS = 900
+_BACKFILL_MAX_GAP = timedelta(hours=2)
 _FRESH_FOR = timedelta(hours=2)
 _PAIR_WITHIN = timedelta(minutes=30)
 _HISTORY_PAIR_WITHIN = timedelta(minutes=10)
@@ -107,9 +112,13 @@ _CACHE_FOR = 300
 _cache_lock = Lock()
 _cached_until = 0.0
 _cache: dict[int, dict[str, dict]] = {}
+_history_lock = Lock()
+_backfill_cache: dict[str, tuple[float, datetime, datetime, list[dict]]] = {}
 
 
-def _readings(payload: dict, station_id: int, now: datetime) -> dict[str, dict]:
+def _readings(
+    payload: dict, station_id: int, now: datetime, *, start: datetime | None = None, end: datetime | None = None,
+) -> dict[str, dict]:
     """Read the latest wind, significant wave, and swell readings independently."""
     if not isinstance(payload, dict):
         return {}
@@ -123,6 +132,8 @@ def _readings(payload: dict, station_id: int, now: datetime) -> dict[str, dict]:
     if integration.get("timezone", _RIO_TIME.key) != _RIO_TIME.key:
         return {}
     groups = _FIELDS[station_id]
+    start = now - _LOOKBACK if start is None else start
+    end = now if end is None else min(end, now)
     limits = {code: maximum for fields in groups.values() for code, _, maximum in fields}
     samples: dict[int, list[tuple[datetime, float]]] = {code: [] for code in limits}
     for row in rows:
@@ -140,7 +151,7 @@ def _readings(payload: dict, station_id: int, now: datetime) -> dict[str, dict]:
             instant = instant.astimezone(UTC)
         except (TypeError, KeyError, ValueError):
             continue
-        if math.isfinite(value) and 0 <= value <= limits[code] and now - _LOOKBACK <= instant <= now:
+        if math.isfinite(value) and 0 <= value <= limits[code] and start <= instant <= end:
             samples[code].append((instant, value))
     readings = {}
     for group, fields in groups.items():
@@ -164,7 +175,7 @@ def _wind_history(speeds: list[tuple[datetime, float]], directions: list[tuple[d
     directions_at = sorted(dict(directions).items())
     direction_times = [stamp for stamp, _ in directions_at]
     history = []
-    for stamp, speed in sorted(dict(speeds).items())[-_HISTORY_LIMIT:]:
+    for stamp, speed in sorted(dict(speeds).items()):
         index = bisect_left(direction_times, stamp)
         candidates = directions_at[max(0, index - 1):index + 1]
         direction = None
@@ -180,22 +191,24 @@ def _wind_history(speeds: list[tuple[datetime, float]], directions: list[tuple[d
     return history
 
 
-async def _fetch_station(client: httpx.AsyncClient, station_id: int, now: datetime) -> dict[str, dict]:
+async def _fetch_station(
+    client: httpx.AsyncClient, station_id: int, now: datetime, *, start: datetime | None = None, end: datetime | None = None,
+) -> dict[str, dict]:
     def local_date(instant: datetime) -> str:
         return instant.astimezone(_RIO_TIME).strftime("%Y-%m-%d %H:%M")
 
-    params = {"id": station_id, "date_start": local_date(now - _LOOKBACK), "date_end": local_date(now)}
+    params = {"id": station_id, "date_start": local_date(start or now - _LOOKBACK), "date_end": local_date(end or now)}
     try:
         response = await client.get(_STATION_API, params=params)
         response.raise_for_status()
-        return _readings(response.json(), station_id, now)
+        return _readings(response.json(), station_id, now, start=start, end=end)
     except (httpx.HTTPError, ValueError) as error:
         logger.debug("PortosRio station %s unavailable: %s", station_id, error)
         return {}
 
 
 async def _fetch_batch(ids: tuple[int, ...], now: datetime) -> list[dict[str, dict]]:
-    async with httpx.AsyncClient(timeout=httpx.Timeout(5.0, connect=2.5)) as client:
+    async with httpx.AsyncClient(timeout=httpx.Timeout(10.0, connect=4.0)) as client:
         return await asyncio.gather(*(_fetch_station(client, station_id, now) for station_id in ids))
 
 
@@ -218,15 +231,9 @@ def _refresh(now: datetime) -> dict[int, dict[str, dict]]:
                 old = station_readings.get(group)
                 latest = reading if old is None or reading[key] >= old[key] else old
                 if old and group == "wind":
-                    history_by_time = {row["time_utc"]: row for row in old["wind_history"]}
-                    for row in reading["wind_history"]:
-                        stamp = row["time_utc"]
-                        previous = history_by_time.get(stamp)
-                        if row["obs_wd_deg"] is None and previous is not None:
-                            row = {**row, "obs_wd_deg": previous["obs_wd_deg"]}
-                        history_by_time[stamp] = row
-                    history_times = sorted(stamp for stamp in history_by_time if now - _LOOKBACK <= stamp <= now)
-                    latest = {**latest, "wind_history": [history_by_time[stamp] for stamp in history_times[-_HISTORY_LIMIT:]]}
+                    history = _merge_wind_rows(old["wind_history"], reading["wind_history"])
+                    hours = [row for row in history if now - _LOOKBACK <= row["time_utc"] <= now]
+                    latest = {**latest, "wind_history": hours[-_HISTORY_LIMIT:]}
                 station_readings[group] = latest
         _cache = updated
         _cached_until = time.monotonic() + _CACHE_FOR
@@ -245,23 +252,97 @@ def rio_calibration_stations(lat: float, lon: float, radius_km: float) -> list[S
     ]
 
 
-def rio_calibration_observations(station_ids: set[str], start: datetime, end: datetime) -> list[Observation]:
-    """Use the closest complete wind report to each UTC forecast hour per station."""
-    now = datetime.now(UTC)
-    selected = RIO_WIND_STATIONS.keys() & station_ids
-    start = max(start, now - _LOOKBACK)
-    end = min(end, now)
-    if not selected or start > end:
-        return []
+async def _fetch_history(
+    stations: set[str], start: datetime, end: datetime, now: datetime,
+) -> dict[str, list[dict]]:
+    ids = sorted(stations)
+    async with httpx.AsyncClient(timeout=httpx.Timeout(15.0, connect=5.0)) as client:
+        batches = await asyncio.gather(*(
+            _fetch_station(client, _STATION_IDS[station], now, start=start, end=end) for station in ids
+        ))
+    return {station: readings.get("wind", {}).get("wind_history", []) for station, readings in zip(ids, batches)}
 
-    cached = _refresh(now)
+
+def _merge_wind_rows(*sources: list[dict]) -> list[dict]:
+    merged = {}
+    for rows in sources:
+        for row in rows:
+            stamp = row["time_utc"]
+            previous = merged.get(stamp)
+            if previous is not None and row["obs_wd_deg"] is None:
+                row = {**row, "obs_wd_deg": previous["obs_wd_deg"]}
+            merged[stamp] = row
+    return [merged[stamp] for stamp in sorted(merged)]
+
+
+def _wind_coverage_has_gaps(rows: list[dict], start: datetime, end: datetime) -> bool:
+    stamps = [start, *(row["time_utc"] for row in rows if start <= row["time_utc"] <= end), end]
+    return any(right - left > _BACKFILL_MAX_GAP for left, right in pairwise(stamps))
+
+
+def rio_wind_history(
+    station_ids: set[str], start: datetime, end: datetime, store: PostgresStore | None = None,
+    *, refresh: bool = True,
+) -> dict[str, list[dict]]:
+    """Keep the original station timestamps and allow a speed with unknown direction."""
+    now = datetime.now(UTC)
+    end = min(end, now)
+    selected = RIO_WIND_STATIONS.keys() & station_ids
+    if not selected or start > end:
+        return {}
+    archived = store.load_rio_coastal_wind(selected, start, end) if store and store.enabled else {}
+    recent = _refresh(now) if refresh else _cache
+    current = {
+        station: recent.get(_STATION_IDS[station], {}).get("wind", {}).get("wind_history", [])
+        for station in selected
+    }
+
+    older: dict[str, list[dict]] = {}
+    history_start = max(start, now - _BACKFILL_WINDOW).replace(second=0, microsecond=0)
+    history_end = end.replace(second=0, microsecond=0)
+    if history_start < history_end:
+        with _history_lock:
+            needed = set()
+            clock = time.monotonic()
+            for station in selected:
+                cached = _backfill_cache.get(station)
+                if cached and cached[0] > clock and cached[1] <= history_start and history_end <= cached[2] + timedelta(minutes=15):
+                    older[station] = cached[3]
+                elif refresh and start < now - _LOOKBACK - timedelta(minutes=5) and _wind_coverage_has_gaps(
+                    _merge_wind_rows(archived.get(station, []), current[station]), history_start, history_end,
+                ):
+                    needed.add(station)
+            if needed:
+                fetched = asyncio.run(_fetch_history(needed, history_start, history_end, now))
+                for station, rows in fetched.items():
+                    _backfill_cache[station] = (time.monotonic() + _BACKFILL_CACHE_SECONDS, history_start, history_end, rows)
+                older.update(fetched)
+
+    recent_rows = {station: _merge_wind_rows(older.get(station, []), current[station]) for station in selected}
+    if refresh and store and store.enabled:
+        pending = {}
+        for station, rows in recent_rows.items():
+            saved = {row["time_utc"]: row for row in archived.get(station, [])}
+            pending[station] = [row for row in rows if saved.get(row["time_utc"]) != row]
+        store.save_rio_coastal_wind(pending)
+    return {
+        station: [row for row in _merge_wind_rows(archived.get(station, []), recent_rows[station])
+                  if start <= row["time_utc"] <= end]
+        for station in selected
+    }
+
+
+def rio_calibration_observations(
+    station_ids: set[str], start: datetime, end: datetime, store: PostgresStore | None = None,
+) -> list[Observation]:
+    """Use the closest complete wind report to each UTC forecast hour per station."""
     observations = []
-    for station_id in sorted(selected):
-        wind = cached.get(_STATION_IDS[station_id], {}).get("wind", {})
+    history = rio_wind_history(station_ids, start, end, store)
+    for station_id, rows in sorted(history.items()):
         by_hour: dict[datetime, Observation] = {}
-        for row in wind.get("wind_history", []):
+        for row in rows:
             stamp, direction = row["time_utc"], row["obs_wd_deg"]
-            if direction is None or not start <= stamp <= end:
+            if direction is None:
                 continue
             hour = (stamp + timedelta(minutes=30)).replace(minute=0, second=0, microsecond=0)
             previous = by_hour.get(hour)
@@ -271,10 +352,15 @@ def rio_calibration_observations(station_ids: set[str], start: datetime, end: da
     return observations
 
 
-async def rio_buoys() -> dict:
+async def rio_buoys(store: PostgresStore | None = None) -> dict:
     """Return independent observation times and keep source links during outages."""
     now = datetime.now(UTC)
     cached = await asyncio.to_thread(_refresh, now)
+    retained = {}
+    if store and store.enabled:
+        retained = await asyncio.to_thread(
+            rio_wind_history, set(RIO_WIND_STATIONS), now - _LOOKBACK, now, store,
+        )
     buoys = []
     for buoy in _BUOYS:
         entry = {**buoy, "status": "source_link", "context_only": buoy["id"] not in RIO_WIND_STATIONS}
@@ -290,6 +376,20 @@ async def rio_buoys() -> dict:
                     ]
                 entry[f"{group}_status"] = "fresh" if age <= _FRESH_FOR else "stale"
                 times.append(instant)
+        if history := retained.get(buoy["id"]):
+            entry["wind_history"] = history
+            latest = history[-1]
+            stamp = latest["time_utc"]
+            if "wind_time_utc" not in entry or stamp > entry["wind_time_utc"]:
+                entry.update(
+                    wind_time_utc=stamp, wind_speed_kt=latest["obs_ws_ms"] / _METRES_PER_SECOND_PER_KNOT,
+                    wind_status="fresh" if now - stamp <= _FRESH_FOR else "stale",
+                )
+                entry.pop("wind_direction_deg", None)
+                entry.pop("gust_kt", None)
+                if latest["obs_wd_deg"] is not None:
+                    entry["wind_direction_deg"] = latest["obs_wd_deg"]
+                times.append(stamp)
         if times:
             entry["time_utc"] = max(times)
             entry["status"] = "fresh" if now - max(times) <= _FRESH_FOR else "stale"

@@ -155,8 +155,8 @@
   .map-footer .overview-wrf-controls[open] { flex-basis: 100%; }
   .map-footer .overview-wrf-legend { padding-top: 2px; flex-basis: 100%; }
   .map-footer .overview-map-key { padding: 3px 0; gap: 3px 12px; }
-  #overviewWrfStatus { flex-basis: 100%; min-height: 0; margin: 0; }
-  #overviewWrfStatus:empty { display: none; }
+  #overviewWrfStatus, #overviewForecastSource { flex-basis: 100%; min-height: 0; margin: 0; }
+  #overviewWrfStatus:empty, #overviewForecastSource:empty { display: none; }
   .overview-relief-label > span {
     display: block;
     width: max-content;
@@ -241,11 +241,45 @@
   .forecast-plot-toolbar { justify-content: space-between; }
   .forecast-plot-toolbar label, .forecast-compare-options label { flex-direction: row; align-items: center; gap: 6px; }
   .forecast-plot-toolbar select, .forecast-compare-options select { min-height: 29px; width: auto; font-size: inherit; padding: 3px 7px; }
-  .forecast-compare-options { margin-top: 5px; background: #edf2f7; border-radius: 6px; padding: 8px 10px; }
-  .forecast-compare-options .model-toggles { flex: 1 1 200px; padding: 0; }
+  .forecast-compare-options { margin-top: 5px; background: #edf2f7; border-radius: 6px; padding: 8px 10px; gap: 5px 10px; }
+  .forecast-model-label { font-weight: 650; color: var(--ink-muted); }
+  .forecast-compare-options .model-toggles { flex: 1 1 235px; padding: 0; gap: 5px; }
+  .forecast-compare-options .model-toggle {
+    min-height: 28px;
+    background: transparent;
+    border: 1px solid #d5dee7;
+    color: var(--ink-muted);
+  }
+  .forecast-compare-options .model-toggle.active {
+    color: var(--ink);
+    border-color: color-mix(in srgb, var(--mt-color), #fff 60%);
+    background: color-mix(in srgb, var(--mt-color), #fff 92%);
+  }
+  .forecast-compare-options .model-toggle .mt-dot { background: var(--mt-color); }
+  .forecast-compare-options .model-toggle:not(.active) .mt-dot { opacity: .35; }
+  .forecast-wind-options { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 12px; }
+  .forecast-wind-options label { white-space: nowrap; }
+  .forecast-model-options { position: relative; }
+  .forecast-model-options summary { cursor: pointer; white-space: nowrap; }
+  .forecast-model-options-body {
+    position: absolute;
+    right: 0;
+    z-index: 3;
+    display: grid;
+    gap: 8px;
+    margin-top: 5px;
+    padding: 10px;
+    max-width: calc(100vw - 32px);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: #fff;
+    box-shadow: 0 6px 24px #13233718;
+  }
+  .forecast-model-options-body label { flex-wrap: wrap; }
+  .forecast-model-options-body select { max-width: 100%; }
   .forecast-compare-options .fc-status { flex: 1 1 100%; margin: 0; }
   .forecast-compare-options .fc-status:empty { display: none; }
-  .forecast-spread-switch { white-space: nowrap; }
+  #fcWindEmpty { padding: 15px 0; }
   #fcBestChart {
     margin-top: 8px;
     background: #fff;
@@ -326,6 +360,8 @@
   .map-time-toolbar .overview-pin-wind { flex-basis: 100%; }
   .forecast-view-heading { align-items: flex-start; }
   .forecast-plot-toolbar { align-items: flex-start; }
+  .forecast-wind-options { flex-basis: 100%; justify-content: flex-start; margin-top: 3px; }
+  .forecast-model-options-body { right: auto; left: 0; }
   .analysis-settings .meta-block { overflow-wrap: anywhere; }
 }
 @media screen and (max-width: 390px) {

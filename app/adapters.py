@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import math
 import re
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -386,16 +387,27 @@ class IsdAdapter(BaseSourceAdapter):
         return rows
 
 
-class MetarAdapter(BaseSourceAdapter):
-    """Aviation Weather Center METAR API — free, no auth, < 60 min latency.
+@dataclass(frozen=True, slots=True)
+class MetarWindReport:
+    station_id: str
+    time_utc: datetime
+    ws_ms: float
+    wd_deg: float | None
+    gust_ms: float | None
 
-    Stations are discovered dynamically via bbox query; no catalog entries needed.
-    Station IDs use the format "METAR_{ICAO}" (e.g. "METAR_EHAM").
-    """
+    def as_observation(self, source: str) -> Observation | None:
+        if self.wd_deg is None:
+            return None
+        return Observation(self.station_id, source, self.time_utc, self.ws_ms, self.wd_deg, gust_ms=self.gust_ms)
+
+
+class MetarAdapter(BaseSourceAdapter):
+    """Aviation Weather Center METAR API with the NWS mirror for Rio."""
+
     source_name = "metar"
     _AWC_URL = "https://aviationweather.gov/api/data/metar"
     _NWS_STATION_URL = "https://tgftp.nws.noaa.gov/data/observations/metar/stations"
-    _METAR_WIND = re.compile(r"\b(\d{6})Z\s+(?:(?:AUTO|COR)\s+)*(\d{3})(\d{2,3})(?:G(\d{2,3}))?KT\b")
+    _METAR_WIND = re.compile(r"\b([A-Z]{4})\s+(\d{6})Z\s+(?:(?:AUTO|COR)\s+)*(VRB|\d{3})(\d{2,3})(?:G(\d{2,3}))?KT\b")
     _KNOTS_TO_MS = 0.514444
 
     def _live_enabled(self) -> bool:
@@ -454,7 +466,7 @@ class MetarAdapter(BaseSourceAdapter):
 
     def _rio_latest_fallback(
         self, client: httpx.Client, icao: str, station_id: str, start: datetime, end: datetime,
-    ) -> Observation | None:
+    ) -> MetarWindReport | None:
         try:
             response = client.get(f"{self._NWS_STATION_URL}/{icao}.TXT", timeout=self.settings.request_timeout_seconds)
             response.raise_for_status()
@@ -464,15 +476,28 @@ class MetarAdapter(BaseSourceAdapter):
             logger.info("NWS METAR fallback unavailable for %s", icao)
             return None
         match = self._METAR_WIND.search(report)
-        if not match or not start <= observed_at <= end or observed_at.strftime("%d%H%M") != match[1]:
+        if not match or not start <= observed_at <= end or icao != match[1] or observed_at.strftime("%d%H%M") != match[2]:
             return None
-        return Observation(
-            station_id=station_id, source=self.source_name, time_utc=observed_at,
-            ws_ms=int(match[3]) * self._KNOTS_TO_MS, wd_deg=float(match[2]),
-            gust_ms=int(match[4]) * self._KNOTS_TO_MS if match[4] else None,
-        )
+        return self._wind_report(station_id, observed_at, match[3], match[4], match[5])
 
-    def get_obs(self, repo: InMemoryRepository, station_ids: set[str], start: datetime, end: datetime) -> list[Observation]:
+    def _wind_report(self, station_id: str, time: datetime, direction, speed, gust) -> MetarWindReport | None:
+        try:
+            wd_deg = None if direction == "VRB" else float(direction)
+            ws_ms = float(speed) * self._KNOTS_TO_MS
+        except (TypeError, ValueError):
+            return None
+        if not 0 <= ws_ms <= 75 or (wd_deg is not None and not 0 <= wd_deg <= 360):
+            return None
+        try:
+            gust_ms = float(gust) * self._KNOTS_TO_MS
+        except (TypeError, ValueError):
+            gust_ms = None
+        if gust_ms is not None and not 0 <= gust_ms <= 75:
+            gust_ms = None
+        # METAR 360 marks a northerly wind. Internal bearings use [0, 360).
+        return MetarWindReport(station_id, time, ws_ms, 0.0 if wd_deg == 360 else wd_deg, gust_ms)
+
+    def get_wind_reports(self, station_ids: set[str], start: datetime, end: datetime) -> list[MetarWindReport]:
         if not self._live_enabled():
             return []
 
@@ -485,7 +510,8 @@ class MetarAdapter(BaseSourceAdapter):
 
         # Batch into groups of 100 to stay within URL limits
         icao_list = list(icao_to_id.keys())
-        rows: list[Observation] = []
+        rows: dict[tuple[str, datetime], MetarWindReport] = {}
+        latest_by_station: dict[str, datetime] = {}
         rio_only = set(icao_list) <= _RIO_METAR_ICAOS
         timeout = self.settings.request_timeout_seconds if rio_only else max(self.settings.request_timeout_seconds, 20.0)
         try:
@@ -505,21 +531,11 @@ class MetarAdapter(BaseSourceAdapter):
                         continue
 
                     for item in payload if isinstance(payload, list) else []:
-                        icao     = item.get("icaoId") or item.get("stationId")
-                        internal = icao_to_id.get(icao)
-                        if not internal:
+                        if not isinstance(item, dict):
                             continue
-                        wdir = item.get("wdir")
-                        wspd = item.get("wspd")
-                        if wdir is None or wspd is None:
-                            continue
-                        try:
-                            wd_deg = float(wdir)
-                            ws_ms  = float(wspd) * self._KNOTS_TO_MS
-                        except (TypeError, ValueError):
-                            continue
+                        station_id = icao_to_id.get(item.get("icaoId") or item.get("stationId"))
                         obs_time_raw = item.get("obsTime")
-                        if obs_time_raw is None:
+                        if not station_id or obs_time_raw is None:
                             continue
                         try:
                             if isinstance(obs_time_raw, (int, float)):
@@ -528,35 +544,37 @@ class MetarAdapter(BaseSourceAdapter):
                                 ts = datetime.fromisoformat(str(obs_time_raw).replace("Z", "+00:00"))
                                 if ts.tzinfo is None:
                                     ts = ts.replace(tzinfo=UTC)
-                        except (ValueError, OSError):
+                        except (ValueError, OSError, OverflowError):
                             continue
                         if ts < start or ts > end:
                             continue
-                        try:
-                            gust = float(item["wgst"]) * self._KNOTS_TO_MS
-                        except (KeyError, TypeError, ValueError):
-                            gust = None
-                        rows.append(Observation(
-                            station_id=internal, source=self.source_name,
-                            time_utc=ts.astimezone(UTC), ws_ms=ws_ms, wd_deg=wd_deg, gust_ms=gust,
-                        ))
-                seen = {row.station_id for row in rows}
-                for icao in _RIO_METAR_ICAOS.intersection(icao_to_id):
+                        ts = ts.astimezone(UTC)
+                        row = self._wind_report(station_id, ts, item.get("wdir"), item.get("wspd"), item.get("wgst"))
+                        if row is not None:
+                            rows[station_id, ts] = row
+                            latest_by_station[station_id] = max(ts, latest_by_station.get(station_id, ts))
+                for icao in sorted(_RIO_METAR_ICAOS.intersection(icao_to_id)):
                     station_id = icao_to_id[icao]
-                    if station_id not in seen:
+                    prior = latest_by_station.get(station_id)
+                    if prior is None or end - prior >= timedelta(hours=1):
                         latest = self._rio_latest_fallback(client, icao, station_id, start, end)
-                        if latest is not None:
-                            rows.append(latest)
+                        if latest is not None and (prior is None or latest.time_utc > prior):
+                            rows[station_id, latest.time_utc] = latest
         except Exception as exc:
             logger.warning("METAR fetch failed", exc_info=exc)
-            return []
 
         if rows:
             logger.info("METAR fetch: %d obs from %d airports, latest=%s",
-                        len(rows), len(icao_to_id), max(r.time_utc for r in rows).isoformat())
+                        len(rows), len(icao_to_id), max(row.time_utc for row in rows.values()).isoformat())
         else:
             logger.warning("METAR fetch: 0 obs for %d airports", len(icao_to_id))
-        return rows
+        return list(rows.values())
+
+    def get_obs(self, repo: InMemoryRepository, station_ids: set[str], start: datetime, end: datetime) -> list[Observation]:
+        return [
+            observation for row in self.get_wind_reports(station_ids, start, end)
+            if (observation := row.as_observation(self.source_name)) is not None
+        ]
 
 
 class BrightSkyAdapter(BaseSourceAdapter):

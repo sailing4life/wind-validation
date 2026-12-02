@@ -93,35 +93,54 @@ function forecastRunMarkers(series, trace, unit) {
 function bestSeries() {
   if (!forecastData) return null;
   if (forecastData.blend?.hours?.length) return forecastData.blend;
-  const models = (forecastData.models || []).filter(model => !model.comparison_only);
+  const models = (forecastData.models || []).filter(model => !model.comparison_only && model.hours?.length);
   return models.find(m => m.model_id === _winnerModelId) || models[0] || null;
 }
 
 function bestSeriesLabel() {
+  const blend = forecastData?.blend;
   const weights = forecastData?.calibration?.weights || {};
-  if (forecastData?.blend?.hours?.length && Object.keys(weights).length > 1) {
+  if (blend?.hours?.length && Object.keys(weights).length) {
     const parts = Object.entries(weights).sort((a, b) => b[1] - a[1])
-      .map(([id, w]) => `${id} ${(w * 100).toFixed(0)}%`);
-    return `Blend: ${parts.join(' + ')}`;
+      .map(([id, w]) => `${overviewModelName({model_id: id})} ${(w * 100).toFixed(0)}%`);
+    return `Calibrated blend (${parts.join(' + ')})`;
   }
-  return _winnerModelId || 'Best model';
+  return blend?.hours?.length ? 'Calibrated blend' : overviewModelName(bestSeries());
 }
 
 let overviewHour = null;
 let overviewHours = [];
 let overviewMapTimeline = {times: []};
-let overviewCompare = false;
-let overviewLeadId = '';
-let overviewComparisonIds = null;
+let overviewPinModelId = '';
+const overviewHiddenModelIds = new Set();
 
-const overviewModelName = model => model?.provider || model?.model_id || 'Forecast';
+const overviewModelNames = {
+  ecmwf_global: 'ECMWF IFS', gfs_global: 'GFS', icon_global: 'ICON Global', icon_eu: 'ICON EU',
+  arome_hd: 'AROME', arpege: 'ARPEGE', harmonie_eu: 'HARMONIE Europe', icon_it: 'ICON Italy',
+  wrf_rio: 'WRF 1 km', wrf_333m: 'WRF 333 m',
+};
+const overviewModelName = model => overviewModelNames[model?.model_id] || model?.provider || model?.model_id || 'Forecast';
 
 function overviewSeries() {
   return forecastData?.models?.find(model =>
-    model.model_id === overviewLeadId && !model.comparison_only && model.hours?.length) || bestSeries();
+    model.model_id === overviewPinModelId && !model.comparison_only && model.hours?.length) || bestSeries();
 }
 function overviewSourceLabel(series) {
   return series && series === forecastData?.blend ? bestSeriesLabel() : overviewModelName(series);
+}
+
+function overviewWindModels() {
+  return forecastComparisonSeries().filter(model => model.hours?.some(hour =>
+    Number.isFinite(hour.ws_ms) || Number.isFinite(hour.wd_deg) || Number.isFinite(hour.gust_ms)));
+}
+
+function overviewVisibleWindSeries() {
+  const models = overviewWindModels().filter(model => !overviewHiddenModelIds.has(model.model_id));
+  const blend = forecastData?.blend;
+  return {
+    models,
+    blend: blend?.hours?.length && document.getElementById('fcShowBlend').checked ? blend : null,
+  };
 }
 
 function closestOverviewHour(time) {
@@ -151,7 +170,7 @@ function setOverviewHour(index, {syncMap = true, user = false} = {}) {
   document.getElementById('overviewMapTime').value = label;
   const pin = [speed, Number.isFinite(direction) ? `${Math.round(direction) % 360}°` : '',
     gust ? `gust ${gust}` : ''].filter(Boolean).join(' · ');
-  document.getElementById('overviewPinWind').value = pin || 'No lead forecast at this map time';
+  document.getElementById('overviewPinWind').value = pin || 'No pin forecast at this map time';
   if (syncMap) {
     overviewHour = hour.time_utc;
     globalThis.overviewMap?.setForecastHour(overviewHour, user);
@@ -174,7 +193,8 @@ function overviewTimelineHours(series, nativeTimes) {
 
 function renderOverviewTimeline({syncMap = false} = {}) {
   const target = document.getElementById('overviewForecastHours');
-  overviewHours = overviewTimelineHours(overviewSeries(), overviewMapTimeline.times);
+  const modelTimes = overviewWindModels().flatMap(model => model.hours.map(hour => hour.time_utc));
+  overviewHours = overviewTimelineHours(overviewSeries(), [...overviewMapTimeline.times, ...modelTimes]);
   target.hidden = !overviewHours.length;
   if (!overviewHours.length) {
     overviewHour = null;
@@ -201,10 +221,11 @@ function renderOverviewTimeline({syncMap = false} = {}) {
 
 function renderOverviewForecast() {
   const series = overviewSeries();
-  const {saved, active, status} = globalThis.rioRaceForecastContext?.(series) || {};
+  globalThis.overviewMap?.setForecastReference?.(series);
+  const {saved, active, status} = globalThis.rioRaceForecastContext?.(overviewWindModels()) || {};
   const run = fcPlotTime(series?.run_time_utc);
   document.getElementById('overviewForecastSource').textContent = series
-    ? [overviewSourceLabel(series),
+    ? ['Pin forecast: ' + overviewSourceLabel(series),
       run != null ? `Run ${new Date(run).toISOString().slice(0, 16).replace('T', ' ')} UTC` : '',
       appTime.label()].filter(Boolean).join(' · ')
     : '';
@@ -332,20 +353,18 @@ function renderModelToggles() {
   const container = document.getElementById('fcModelToggles');
   container.replaceChildren();
   if (!forecastData) return;
-  const models = forecastComparisonSeries().filter(model => model.hours?.length);
-  if (!overviewComparisonIds) {
-    const local = models.filter(model => ['wrf_rio', 'wrf_333m'].includes(model.model_id));
-    overviewComparisonIds = new Set((local.length >= 2 ? local : models.slice(0, 3)).map(model => model.model_id));
-  }
-  const lead = document.getElementById('fcLeadModel');
+  const models = overviewWindModels();
+  const pin = document.getElementById('fcPinModel');
   const selectable = forecastData.models.filter(model => !model.comparison_only && model.hours?.length);
-  lead.replaceChildren(new Option('Automatic', ''), ...selectable.map(model => new Option(overviewModelName(model), model.model_id)));
-  if (!selectable.some(model => model.model_id === overviewLeadId)) overviewLeadId = '';
-  lead.value = overviewLeadId;
+  const automatic = forecastData.blend?.hours?.length ? 'Automatic · calibrated blend' : 'Automatic · ranked model';
+  pin.replaceChildren(new Option(automatic, ''), ...selectable.map(model => new Option(overviewModelName(model), model.model_id)));
+  if (!selectable.some(model => model.model_id === overviewPinModelId)) overviewPinModelId = '';
+  pin.value = overviewPinModelId;
+  document.getElementById('fcShowBlendOption').hidden = !forecastData.blend?.hours?.length;
 
   models.forEach(series => {
     const btn = document.createElement('button');
-    const active = overviewComparisonIds.has(series.model_id);
+    const active = !overviewHiddenModelIds.has(series.model_id);
     btn.type = 'button';
     btn.className = 'model-toggle' + (active ? ' active' : '');
     btn.style.setProperty('--mt-color', modelColor(series.model_id));
@@ -353,11 +372,11 @@ function renderModelToggles() {
     const dot = document.createElement('span');
     dot.className = 'mt-dot';
     btn.append(dot, comparisonSeriesLabel(series));
-    if (series.retrospective) btn.title = 'Includes values before verified availability';
+    const provider = series.provider && series.provider !== overviewModelName(series) ? series.provider : '';
+    btn.title = [provider, series.retrospective ? 'Includes times before verified availability' : ''].filter(Boolean).join(' · ');
     btn.addEventListener('click', () => {
-      if (overviewComparisonIds.has(series.model_id)) overviewComparisonIds.delete(series.model_id);
-      else overviewComparisonIds.add(series.model_id);
-      const pressed = overviewComparisonIds.has(series.model_id);
+      const pressed = overviewHiddenModelIds.delete(series.model_id);
+      if (!pressed) overviewHiddenModelIds.add(series.model_id);
       btn.classList.toggle('active', pressed);
       btn.setAttribute('aria-pressed', String(pressed));
       renderForecastWorkspace();
@@ -452,30 +471,35 @@ function overviewForecastRange(times, scope, race, now = Date.now()) {
   return [start, end];
 }
 
-function forecastWindTraces(model, {lead, factor, color}) {
+function forecastWindTraces(model, {factor, color, gusts = false, combined = false}) {
   const x = model.hours.map(hour => hour.time_utc);
-  const knots = value => Number.isFinite(value) ? +(value * factor).toFixed(1) : null;
-  const name = lead ? 'Lead wind' : comparisonSeriesLabel(model);
-  const group = lead ? 'lead-wind' : model.model_id;
-  const line = {color, width: lead ? 2.7 : 1.7, dash: lead ? 'solid' : 'dot'};
-  const common = {x, name, type: 'scatter', mode: x.length === 1 ? 'markers' : 'lines', line, legendgroup: group};
-  const wind = {...common, y: model.hours.map(hour => knots(lead ? hour.corrected_ws_ms ?? hour.ws_ms : hour.ws_ms)),
-    showlegend: lead, legendrank: 1, hovertemplate: '%{y:.1f} kt<extra>%{fullData.name}</extra>'};
-  const direction = {...common, y: model.hours.map(hour => lead ? hour.corrected_wd_deg ?? hour.wd_deg : hour.wd_deg),
-    yaxis: 'y2', showlegend: false, hovertemplate: '%{y:.0f}°<extra>%{fullData.name}</extra>'};
+  const knots = value => Number.isFinite(value) ? value * factor : null;
+  const name = combined ? 'Calibrated blend' : comparisonSeriesLabel(model);
+  const group = combined ? 'calibrated-blend' : model.model_id;
+  const line = {color, width: combined ? 2.5 : 2, shape: 'linear'};
+  const common = {x, name, type: 'scatter', mode: 'lines+markers', line, marker: {size: 4, color},
+    connectgaps: false, legendgroup: group};
+  const labels = model.hours.map(hour => {
+    const time = fcPlotTime(hour.run_time_utc ?? model.run_time_utc);
+    return time == null ? '' : '<br>Run ' + new Date(time).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+  });
+  const speed = combined ? hour => hour.corrected_ws_ms ?? hour.ws_ms : hour => hour.ws_ms;
+  const bearing = combined ? hour => hour.corrected_wd_deg ?? hour.wd_deg : hour => hour.wd_deg;
+  const wind = {...common, y: model.hours.map(hour => knots(speed(hour))), text: labels,
+    showlegend: combined, legendrank: 1, hovertemplate: '%{y:.1f} kt%{text}<extra>%{fullData.name}</extra>'};
+  const direction = {...common, y: model.hours.map(bearing), text: labels,
+    yaxis: 'y2', showlegend: false, hovertemplate: '%{y:.0f}°%{text}<extra>%{fullData.name}</extra>'};
   const traces = [wind, direction];
-  if (lead) {
-    const gust = model.hours.map(hour => knots(hour.corrected_gust_ms ?? hour.gust_ms));
+  if (gusts) {
+    const gust = model.hours.map(hour => knots(combined ? hour.corrected_gust_ms ?? hour.gust_ms : hour.gust_ms));
     if (gust.some(Number.isFinite)) traces.push({
-      x, y: gust, name: 'Gusts', type: 'scatter', mode: x.length === 1 ? 'markers' : 'lines', legendrank: 2,
-      line: {color: '#647a97', width: 1.8, dash: 'dash'},
-      hovertemplate: '%{y:.1f} kt<extra>Gusts</extra>',
+      ...common, y: gust, name: name + ' gust', mode: x.length === 1 ? 'markers' : 'lines', showlegend: false,
+      line: {...line, width: 1.6, dash: 'dash'}, text: labels,
+      hovertemplate: 'Gust %{y:.1f} kt%{text}<extra>%{fullData.name}</extra>',
     });
   }
-  if (model !== forecastData?.blend) {
-    traces.push(...forecastRunMarkers(model, wind, ' kt'), ...forecastRunMarkers(model, direction, '°'));
-  }
-  return traces;
+  if (!combined) traces.push(...forecastRunMarkers(model, wind, ' kt'), ...forecastRunMarkers(model, direction, '°'));
+  return traces.filter(trace => trace.y.some(Number.isFinite));
 }
 
 function forecastUncertaintyTraces(model, factor) {
@@ -497,13 +521,12 @@ function overviewBand(x, lower, upper, name, options = {}) {
   ];
 }
 
-function overviewComparisonTraces(models, winner, height, spread) {
+function overviewComparisonTraces(models, height, spread, gusts = false) {
   const factor = height * MS_TO_KT;
   const references = models.flatMap(model =>
-    forecastWindTraces(model, {lead: false, factor, color: modelColor(model.model_id)}));
+    forecastWindTraces(model, {factor, gusts, color: modelColor(model.model_id)}));
   if (!spread) return references;
-  const sources = [...models.filter(model => !model.comparison_only)];
-  if (winner !== forecastData?.blend && !winner.comparison_only && !sources.some(model => model.model_id === winner.model_id)) sources.push(winner);
+  const sources = models.filter(model => !model.comparison_only);
   const spreadTraces = ensembleWindTraces(computeEnsembleStats(sources));
   return [...spreadTraces.map(trace => ({
     ...trace,
@@ -557,20 +580,22 @@ function overviewDirectionScale(traces, range) {
     if (trace.yaxis !== 'y2' || trace.marker?.symbol === 'diamond') continue;
     courses.set(trace.legendgroup, {trace, y: unwrapWindDirections(trace.y)});
   }
-  const lead = courses.get('lead-wind');
-  const midpoint = range ? (range[0] + range[1]) / 2 : fcPlotTime(lead?.trace.x[Math.floor(lead.trace.x.length / 2)]);
+  const anchorGroup = courses.keys().next().value;
+  const anchorCourse = courses.get(anchorGroup);
+  const midpoint = range ? (range[0] + range[1]) / 2
+    : fcPlotTime(anchorCourse?.trace.x[Math.floor(anchorCourse.trace.x.length / 2)]);
   const points = ({trace, y}) => y.flatMap((angle, i) => {
     const time = fcPlotTime(trace.x[i]);
     return time != null && Number.isFinite(angle) ? [{angle, time}] : [];
   });
   const nearest = (samples, time) => samples.reduce((best, sample) =>
     !best || Math.abs(sample.time - time) < Math.abs(best.time - time) ? sample : best, null);
-  const leadPoints = lead ? points(lead) : [];
+  const anchorPoints = anchorCourse ? points(anchorCourse) : [];
   for (const [group, course] of courses) {
-    if (group === 'lead-wind' || !leadPoints.length) continue;
+    if (group === anchorGroup || !anchorPoints.length) continue;
     const anchor = nearest(points(course), midpoint);
     if (!anchor) continue;
-    const reference = nearest(leadPoints, anchor.time);
+    const reference = nearest(anchorPoints, anchor.time);
     const shift = 360 * Math.round((reference.angle - anchor.angle) / 360);
     course.y = course.y.map(value => value == null ? null : value + shift);
   }
@@ -591,7 +616,7 @@ function overviewDirectionScale(traces, range) {
     const course = courses.get(trace.legendgroup);
     if (trace.marker?.symbol !== 'diamond') {
       return {...trace, y: course.y, customdata: trace.y.map(value => Number.isFinite(value) ? wrap(value) : null),
-        hovertemplate: '%{customdata:.0f}°<extra>%{fullData.name}</extra>'};
+        hovertemplate: '%{customdata:.0f}°%{text}<extra>%{fullData.name}</extra>'};
     }
     const at = new Map(course.trace.x.map((time, i) => [fcPlotTime(time), course.y[i]]));
     return {...trace, y: trace.x.map(time => at.get(fcPlotTime(time))),
@@ -623,35 +648,31 @@ function renderBestForecastChart() {
   const panel = document.getElementById('fcBestPanel');
   const chart = document.getElementById('fcBestChart');
   if (!panel || !chart || panel.hidden) return;
-  const winner = overviewSeries();
-  if (!winner) { panel.style.display = 'none'; return; }
+  if (!forecastData) { panel.style.display = 'none'; return; }
   panel.style.display = '';
 
   const height = mastheadFactor();
   const factor = height * MS_TO_KT;
-  const useSpread = overviewCompare && document.getElementById('fcShowModelSpread').checked;
-  const selected = overviewCompare ? forecastComparisonSeries().filter(model =>
-    model !== winner && model.model_id !== winner.model_id && model.hours?.length && overviewComparisonIds?.has(model.model_id)) : [];
-  const band = useSpread ? [] : forecastUncertaintyTraces(winner, factor);
-  // Comparison series retain their own model times. The optional spread uses common whole UTC hours.
-  const overlays = overviewComparisonTraces(selected, winner, height, useSpread);
-  const hasSpread = overlays.some(trace => trace.name === 'Model spread (±1σ)');
-  const compareStatus = document.getElementById('fcCompareStatus');
-  compareStatus.textContent = useSpread && !hasSpread ? 'Model spread is available when two operational models share a whole-hour time.' :
-    hasSpread ? 'Model spread uses whole UTC hours. Comparison lines keep their native times.' :
-      selected.length ? 'Comparison lines show raw model values at their native times.' : '';
+  const useSpread = document.getElementById('fcShowModelSpread').checked;
+  const gusts = document.getElementById('fcShowGusts').checked;
+  const {models, blend} = overviewVisibleWindSeries();
+  const raw = overviewComparisonTraces(models, height, useSpread, gusts);
+  const combined = blend ? forecastWindTraces(blend, {factor, color: '#263447', gusts, combined: true}) : [];
+  const traces = [...(blend ? forecastUncertaintyTraces(blend, factor) : []), ...raw, ...combined];
+  chart.hidden = !traces.length;
+  document.getElementById('fcWindEmpty').hidden = !!traces.length;
+  document.getElementById('fcBestTitle').textContent =
+    document.getElementById('fcMastHeight').value + ' m · Model output at native times' + (gusts ? ' · Dashed: gusts' : '');
+  const hasSpread = raw.some(trace => trace.name === 'Model spread (±1σ)');
+  document.getElementById('fcCompareStatus').textContent = useSpread && !hasSpread
+    ? 'Select two operational models with matching whole UTC hours to see their spread.'
+    : hasSpread ? 'Mean and ±1σ use the selected operational models at matching whole UTC hours.' : '';
+  if (!traces.length) return;
 
-  const lead = forecastWindTraces(winner, {lead: true, factor, color: '#1e508e'});
-  const adjusted = winner.hours.some(hour => Number.isFinite(hour.corrected_ws_ms)) &&
-    forecastData.calibration?.status !== 'insufficient_history';
-  document.getElementById('fcBestTitle').textContent = [
-    document.getElementById('fcMastHeight').value + ' m wind', adjusted ? 'Corrected lead forecast' : null,
-  ].filter(Boolean).join(' · ');
-  const {active: race} = globalThis.rioRaceForecastContext?.([winner, ...selected]) ?? {};
-  const traces = [...band, ...overlays, ...lead];
+  const {active: race} = globalThis.rioRaceForecastContext?.([...models, blend]) ?? {};
   _forecastIsMobile = window.innerWidth < 700;
   const scope = document.getElementById('fcForecastRange').value;
-  const times = scope === 'all' ? traces.flatMap(trace => trace.x) : winner.hours.map(hour => hour.time_utc);
+  const times = traces.flatMap(trace => trace.x.filter((_, i) => Number.isFinite(trace.y[i])));
   const range = overviewForecastRange(times, scope, race);
   const direction = overviewDirectionScale(traces, range);
   const {bands, label} = overviewRaceDecoration(race, times, range, _forecastIsMobile);
@@ -665,7 +686,7 @@ function renderBestForecastChart() {
   });
   const drawing = fcLocalPlot(chart, direction.traces, {
     ...LIGHT_LAYOUT, plot_bgcolor: '#fff', height: _forecastIsMobile ? 331 : 342,
-    margin: {t: 65, b: 47, l: _forecastIsMobile ? 39 : 46, r: _forecastIsMobile ? 14 : 21},
+    margin: {t: blend || hasSpread ? 65 : 35, b: 47, l: _forecastIsMobile ? 39 : 46, r: _forecastIsMobile ? 14 : 21},
     legend: {orientation: 'h', x: 0, y: 1.26, yanchor: 'top', xanchor: 'left', font: {size: 11}, itemsizing: 'constant'},
     hovermode: 'closest', hoverlabel: {bgcolor: '#fff', bordercolor: '#dce4ec', font: {color: '#1e293b', size: 12}},
     shapes: [...overviewCursors(overviewHour), ...bands],
@@ -957,72 +978,127 @@ function unwrapWindDirections(values) {
 function _renderEpsTwsChart() {
   if (!_ensembleData) return;
   const {times, p10, p25, p50, p75, p90} = _ensembleData.tws;
-  renderEpsRibbon('fcIconEpsTwsChart', times, [p10, p25, p75, p90], p50);
+  renderEpsBoxes('fcIconEpsTwsChart', times, [p10, p25, p50, p75, p90]);
 }
 
 function _renderEpsTwdChart() {
   if (!_ensembleData) return;
-  const {times, p50, p10_dev, p25_dev, p75_dev, p90_dev} = _ensembleData.twd;
-  const centre = unwrapWindDirections(p50);
-  const bands = [p10_dev, p25_dev, p75_dev, p90_dev].map(deviations =>
-    deviations.map((value, i) => Number.isFinite(value) && Number.isFinite(centre[i]) ? centre[i] + value : null));
-  renderEpsRibbon('fcIconEpsTwdChart', times, bands, centre, true);
+  const {times, p50, p10_dev, p25_dev, p50_dev, p75_dev, p90_dev} = _ensembleData.twd;
+  const reference = unwrapWindDirections(p50);
+  const values = [p10_dev, p25_dev, p50_dev, p75_dev, p90_dev].map(deviations =>
+    reference.map((mean, i) => Number.isFinite(mean) && Number.isFinite(deviations?.[i]) ? mean + deviations[i] : null));
+  renderEpsBoxes('fcIconEpsTwdChart', times, values, reference);
 }
 
-function renderEpsRibbon(id, times, [p10, p25, p75, p90], centre, direction = false) {
+function renderEpsBoxes(id, times, percentiles, directionReference = null) {
   const el = document.getElementById(id);
   if (!el) return;
-  const unit = direction ? '°' : ' kt';
-  const label = direction ? 'Circular mean' : 'Median';
-  const wrap = value => Number.isFinite(value) ? ((value % 360) + 360) % 360 : null;
-  const trace = (x, y, name, color, dash = 'solid') => ({
-    x, y, name, type: 'scatter', mode: 'lines', connectgaps: false,
-    customdata: direction ? y.map(wrap) : y,
-    line: {color, width: 2, dash}, hovertemplate: '%{customdata:.1f}' + unit + '<extra>%{fullData.name}</extra>',
+  const direction = directionReference !== null;
+  const timeline = times.map(fcPlotTime);
+  const validTimes = timeline.filter(Number.isFinite);
+  const spacing = validTimes.slice(1).map((time, i) => time - validTimes[i]).filter(gap => gap > 0);
+  const cadence = spacing.length ? Math.min(...spacing) : 3600e3;
+  const width = cadence * .54;
+  const rows = timeline.flatMap((time, i) => {
+    const [p10, p25, p50, p75, p90] = percentiles.map(values => values[i]);
+    if (!Number.isFinite(time) || ![p10, p25, p75, p90].every(Number.isFinite) ||
+        !(p10 <= p25 && p25 <= p75 && p75 <= p90)) return [];
+    if (Number.isFinite(p50) && p25 <= p50 && p50 <= p75) return [{time, p10, p25, p50, p75, p90}];
+    const mean = directionReference?.[i];
+    return Number.isFinite(mean) ? [{time, p10, p25, p75, p90, mean}] : [];
   });
-  const traces = [
-    ...overviewBand(times, p10, p90, 'P10–P90', {fillcolor: 'rgba(86,143,214,.18)'}),
-    ...overviewBand(times, p25, p75, 'P25–P75', {fillcolor: 'rgba(86,143,214,.30)'}),
-    trace(times, centre, label, '#173f75'),
-  ];
-  const models = forecastData?.models || [];
-  const overlay = models.find(model => model.model_id === 'icon_eu') ||
-    models.find(model => model.model_id === forecastData.winner_model_id) || models[0];
-  const validTimes = times.map(fcPlotTime).filter(Number.isFinite);
+  const boxes = rows.filter(row => row.p50 != null);
+  const archived = rows.filter(row => row.mean != null);
+  const traces = [];
+  const shapes = [];
+  const ink = '#315f91';
+  const fill = 'rgba(86,143,214,.22)';
+  const wrap = value => ((value % 360) + 360) % 360;
+  const unit = direction ? '°' : ' kt';
+  const format = value => (direction ? String(Math.round(wrap(value)) % 360) : value.toFixed(1)) + unit;
+  if (boxes.length) {
+    traces.push({
+      type: 'box', name: 'ICON-EPS', x: boxes.map(row => row.time), width,
+      lowerfence: boxes.map(row => row.p10), q1: boxes.map(row => row.p25),
+      median: boxes.map(row => row.p50), q3: boxes.map(row => row.p75), upperfence: boxes.map(row => row.p90),
+      line: {color: ink, width: 1.15}, fillcolor: fill, boxpoints: false, hoverinfo: 'skip', whiskerwidth: .55,
+    });
+  }
+  // Older saved forecasts have the circular mean and four quantiles, with no median.
+  for (const {time, p10, p25, p75, p90} of archived) {
+    const line = {color: ink, width: 1.15};
+    const tick = width * .275;
+    shapes.push(
+      {type: 'line', x0: time, x1: time, y0: p10, y1: p25, line},
+      {type: 'line', x0: time, x1: time, y0: p75, y1: p90, line},
+      {type: 'line', x0: time - tick, x1: time + tick, y0: p10, y1: p10, line},
+      {type: 'line', x0: time - tick, x1: time + tick, y0: p90, y1: p90, line},
+      {type: 'rect', x0: time - width / 2, x1: time + width / 2, y0: p25, y1: p75, line, fillcolor: fill},
+    );
+  }
+  const hoverPoints = (points, useMean = false) => ({
+    type: 'scatter', mode: 'markers', name: useMean ? 'Circular mean (archive)' : 'ICON-EPS',
+    x: points.map(row => row.time), y: points.map(row => useMean ? row.mean : row.p50),
+    showlegend: useMean, marker: {size: useMean ? 4 : 12, color: useMean ? ink : 'rgba(0,0,0,.001)'},
+    customdata: points.map(row => [
+      (useMean ? 'Circular mean ' + format(row.mean) : 'Median ' + format(row.p50)),
+      'Box ' + format(row.p25) + ' – ' + format(row.p75),
+      'Whiskers ' + format(row.p10) + ' – ' + format(row.p90),
+    ].join('<br>')),
+    hovertemplate: '%{customdata}<extra>ICON-EPS</extra>',
+  });
+  if (boxes.length) traces.push(hoverPoints(boxes));
+  if (archived.length) traces.push(hoverPoints(archived, true));
+
   const first = Math.min(...validTimes), last = Math.max(...validTimes);
+  const models = (forecastData?.models || []).filter(model => !model.comparison_only);
+  const preferred = _ensembleData.model === 'icon_global' ? 'icon_global' : 'icon_eu';
+  const overlay = models.find(model => model.model_id === preferred) ||
+    models.find(model => model.model_id === forecastData.winner_model_id) || models[0];
   if (overlay) {
     const hours = overlay.hours.filter(hour => {
       const time = fcPlotTime(hour.time_utc);
       return time != null && time >= first && time <= last;
     });
-    const x = hours.map(hour => hour.time_utc);
-    const directionByHour = direction ? new Map(times.map((time, i) => [fcPlotTime(time), centre[i]])) : null;
+    const directions = direction ? timeline.flatMap((time, i) =>
+      Number.isFinite(time) && Number.isFinite(directionReference[i]) ? [[time, directionReference[i]]] : []) : [];
     const y = hours.map(hour => {
       if (!direction) return Number.isFinite(hour.ws_ms) ? hour.ws_ms * MS_TO_KT : null;
-      const reference = directionByHour.get(Math.round(fcPlotTime(hour.time_utc) / 3_600_000) * 3_600_000);
-      return Number.isFinite(hour.wd_deg) && Number.isFinite(reference)
-        ? hour.wd_deg + 360 * Math.round((reference - hour.wd_deg) / 360) : null;
+      if (!Number.isFinite(hour.wd_deg)) return null;
+      const time = fcPlotTime(hour.time_utc);
+      const closest = directions.reduce((best, point) =>
+        !best || Math.abs(point[0] - time) < Math.abs(best[0] - time) ? point : best, null);
+      if (!closest || Math.abs(closest[0] - time) > cadence / 2) return null;
+      return hour.wd_deg + 360 * Math.round((closest[1] - hour.wd_deg) / 360);
     });
-    if (y.some(Number.isFinite)) traces.push(trace(x, y, overviewModelName(overlay), '#66768c', 'dot'));
+    if (y.some(Number.isFinite)) traces.push({
+      type: 'scatter', mode: 'lines+markers', name: overviewModelName(overlay) + ' (det.)',
+      x: hours.map(hour => hour.time_utc), y, connectgaps: false,
+      line: {color: '#263c50', width: 1.55}, marker: {size: 3},
+      customdata: y.map(value => Number.isFinite(value) ? format(value) : ''),
+      hovertemplate: '%{customdata}<extra>%{fullData.name}</extra>',
+    });
   }
+
   const yaxis = LIGHT_YAXIS(direction ? 'Direction (°)' : 'Wind (kt)');
   if (direction) {
     delete yaxis.rangemode;
-    const values = traces.flatMap(item => item.y.filter(Number.isFinite));
+    const values = [...rows.flatMap(row => [row.p10, row.p90]), ...traces.flatMap(trace => trace.y || [])].filter(Number.isFinite);
     if (values.length) {
       const min = Math.min(...values), max = Math.max(...values);
       const step = max - min < 90 ? 15 : max - min < 225 ? 45 : 90;
       const ticks = [];
       for (let value = Math.floor(min / step) * step; value <= max + step; value += step) ticks.push(value);
-      yaxis.tickvals = ticks;
-      yaxis.ticktext = ticks.map(value => wrap(value) + '°');
+      const pad = Math.max(5, (max - min) * .06);
+      Object.assign(yaxis, {range: [min - pad, max + pad], tickvals: ticks, ticktext: ticks.map(value => wrap(value) + '°')});
     }
   }
+  const xaxis = {...LIGHT_XAXIS};
+  if (validTimes.length) xaxis.range = [first - width * .65, last + width * .65];
   fcLocalPlot(el, traces, {
-    ...LIGHT_LAYOUT, height: 245, margin: {t: 35, b: 42, l: 56, r: 16},
-    legend: {orientation: 'h', x: 0, y: 1.18}, hovermode: 'x unified',
-    xaxis: {...LIGHT_XAXIS, ...(first < last ? {range: [first, last]} : {})}, yaxis,
-  }, {responsive: true, displayModeBar: false});
+    ...LIGHT_LAYOUT, height: 245, margin: {t: 34, b: 42, l: 56, r: 16},
+    legend: {orientation: 'h', x: 0, y: 1.15}, hovermode: 'x unified', shapes, xaxis, yaxis,
+  }, {responsive: true, displayModeBar: false}, {compactTime: true});
 }
 
 // ── Gradient wind (925 hPa) ──────────────────────────────────────────────────────
@@ -1112,7 +1188,7 @@ function renderForecastTable() {
 
   const heading = document.createElement('div');
   heading.className = 'fc-chart-title';
-  heading.textContent = `Hourly forecast  -  ${bestSeriesLabel()}`;
+  heading.textContent = `Hourly forecast · ${overviewSourceLabel(winner)}`;
   wrap.appendChild(heading);
 
   const scrollWrap = document.createElement('div');
@@ -1173,7 +1249,8 @@ function resetForecastLocation() {
   forecastData = null; _forecastValidation = null; _forecastComparison = null;
   _ensembleData = null; _gradientData = null;
   _winnerModelId = ''; _biasWsMs = 0; _validationQueryId = '';
-  overviewLeadId = ''; overviewComparisonIds = null;
+  overviewPinModelId = '';
+  overviewHiddenModelIds.clear();
   overviewMapTimeline = {times: []};
   document.getElementById('fcRunBtn').disabled = false;
   document.getElementById('fcStatus').textContent = '';
@@ -1375,16 +1452,15 @@ document.getElementById('fcSourceOpen').addEventListener('click', () => {
   if (!dialog.open) dialog.showModal();
   renderForecastSourceDialog();
 });
-document.getElementById('fcCompare').addEventListener('click', () => {
-  overviewCompare = !overviewCompare;
-  renderForecastWorkspace();
-});
-document.getElementById('fcLeadModel').addEventListener('change', event => {
-  overviewLeadId = event.target.value;
+document.getElementById('fcPinModel').addEventListener('change', event => {
+  overviewPinModelId = event.target.value;
   renderOverviewForecast();
   renderForecastWorkspace();
 });
-document.getElementById('fcShowModelSpread').addEventListener('change', renderBestForecastChart);
+document.getElementById('fcShowBlend').addEventListener('change', renderForecastWorkspace);
+for (const id of ['fcShowModelSpread', 'fcShowGusts']) {
+  document.getElementById(id).addEventListener('change', renderBestForecastChart);
+}
 document.getElementById('fcForecastRange').addEventListener('change', renderBestForecastChart);
 document.getElementById('fcRaceEdit').addEventListener('click', () => {
   const dialog = document.getElementById('rioRaceDialog');

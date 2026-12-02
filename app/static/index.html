@@ -7,7 +7,7 @@
   <link rel="stylesheet" href="/static/styles.css?v=51" />
   <link rel="stylesheet" href="/static/overview_imagery.css?v=3" />
   <link rel="stylesheet" href="/static/overview_observations.css?v=2" />
-  <link rel="stylesheet" href="/static/workspace.css?v=3" />
+  <link rel="stylesheet" href="/static/workspace.css?v=4" />
   <link rel="stylesheet" href="/static/briefing_workspace.css?v=3" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin=""/>
 </head>
@@ -295,6 +295,7 @@
                   <span class="overview-key-station">Observed wind</span>
                 </div>
                 <p id="overviewWrfStatus" class="fc-status" role="status"></p>
+                <p id="overviewForecastSource" class="fc-status"></p>
                 <div id="overviewWrfLegend" class="overview-wrf-legend" aria-label="WRF wind speed in knots" hidden>
                   <span>WRF · 10 m wind</span>
                   <div class="overview-wrf-scale">
@@ -308,9 +309,8 @@
           </div>
           <section class="overview-forecast" aria-labelledby="overviewForecastHeading">
             <div class="fc-section-heading forecast-view-heading">
-              <div><h2 id="overviewForecastHeading">Wind forecast</h2><p class="fc-status" id="overviewForecastSource"></p><p class="fc-status" id="overviewRaceContext" hidden></p></div>
+              <div><h2 id="overviewForecastHeading">Wind forecast</h2><p class="fc-status" id="overviewRaceContext" hidden></p></div>
               <div class="forecast-heading-actions">
-                <button type="button" id="fcCompare" class="btn-secondary" aria-pressed="false" aria-controls="fcCompareOptions">Compare models</button>
                 <button type="button" id="fcRaceEdit" class="btn-secondary race-window-button" aria-haspopup="dialog" hidden>Race window</button>
               </div>
             </div>
@@ -339,29 +339,40 @@
                 <option value="all">Full forecast</option>
               </select></label>
             </div>
-            <div id="fcCompareOptions" class="forecast-compare-options" hidden>
-              <label>Lead forecast <select id="fcLeadModel"><option value="">Automatic</option></select></label>
-              <div id="fcModelToggles" class="model-toggles"></div>
-              <label class="forecast-spread-switch"><input id="fcShowModelSpread" type="checkbox"> Model spread</label>
-              <p id="fcCompareStatus" class="fc-status"></p>
+            <div class="forecast-compare-options">
+              <span class="forecast-model-label" id="fcModelLegend">Models</span>
+              <div id="fcModelToggles" class="model-toggles" role="group" aria-labelledby="fcModelLegend"></div>
+              <div class="forecast-wind-options">
+                <label><input id="fcShowGusts" type="checkbox"> Gusts</label>
+                <label id="fcShowBlendOption" hidden><input id="fcShowBlend" type="checkbox"> Calibrated blend</label>
+                <details class="forecast-model-options">
+                  <summary>More options</summary>
+                  <div class="forecast-model-options-body">
+                    <label><input id="fcShowModelSpread" type="checkbox"> Model mean &amp; spread</label>
+                    <label>Pin &amp; table forecast <select id="fcPinModel"><option value="">Automatic</option></select></label>
+                  </div>
+                </details>
+              </div>
+              <p id="fcCompareStatus" class="fc-status" role="status"></p>
             </div>
+            <p id="fcWindEmpty" class="workspace-empty" hidden>Select a model to display wind speed and direction.</p>
             <div id="fcBestChart"></div>
           </div>
           <div id="fcEvidence" class="fc-chart-workspace">
 
           <div data-chart-view="extras" class="fc-extra-controls"><button id="fcLoadExtras" class="btn-secondary" type="button">Load ensemble &amp; upper-air detail</button><span id="fcExtrasStatus" class="fc-status"></span></div>
-          <!-- ICON-EPS uncertainty ribbon -->
+          <!-- ICON-EPS forecast distributions -->
           <div data-chart-view="uncertainty" class="fc-ensemble-row" id="fcIconEpsRow" style="display:none">
             <div class="fc-chart-panel panel" id="fcIconEpsTwsPanel">
               <div class="fc-chart-title-row">
-                <span class="fc-chart-title">ICON-EPS &ndash; TWS Uncertainty</span>
+                <span class="fc-chart-title">ICON-EPS · Wind speed</span>
                 <span id="fcEpsSpreadBadge" class="badge" style="display:none"></span>
                 <span id="fcEpsStatus" class="fc-status"></span>
               </div>
               <div id="fcIconEpsTwsChart"></div>
             </div>
             <div class="fc-chart-panel panel">
-              <div class="fc-chart-title">ICON-EPS &ndash; TWD Spread</div>
+              <div class="fc-chart-title">ICON-EPS · Wind direction</div>
               <div id="fcIconEpsTwdChart"></div>
             </div>
           </div>
@@ -709,12 +720,12 @@
   <script src="/static/timezone.js?v=4"></script>
   <script src="/static/rio.js?v=2"></script>
   <script src="/static/overview_imagery.js?v=3"></script>
-  <script src="/static/app.js?v=54"></script>
-  <script src="/static/overview_map.js?v=6"></script>
-  <script src="/static/forecast.js?v=60"></script>
+  <script src="/static/app.js?v=55"></script>
+  <script src="/static/overview_map.js?v=7"></script>
+  <script src="/static/forecast.js?v=61"></script>
   <script src="/static/weather.js?v=32"></script>
   <script src="/static/briefing.js?v=52"></script>
-  <script src="/static/forecast_workspace.js?v=9"></script>
+  <script src="/static/forecast_workspace.js?v=10"></script>
   <script src="/static/navigation.js?v=3"></script>
 </body>
 </html>

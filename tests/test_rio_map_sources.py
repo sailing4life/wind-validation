@@ -79,9 +79,13 @@ def test_ensemble_routes_to_rio_global_and_retains_europe_seamless(monkeypatch):
     async def fetch(url, params):
         models.append(params["models"])
         hourly = {
-            "time": ["2026-12-07T16:00"],
+            "time": ["2026-12-07T16:00", "2026-12-07T17:00"],
             "wind_speed_10m_member01": [4], "wind_speed_10m_member02": [6],
-            "wind_direction_10m_member01": [350], "wind_direction_10m_member02": [10],
+            "wind_speed_10m_member03": [5], "wind_speed_10m_member04": [4],
+            "wind_speed_10m_member05": [8],
+            "wind_direction_10m_member01": [350], "wind_direction_10m_member02": [351],
+            "wind_direction_10m_member03": [352], "wind_direction_10m_member04": [355],
+            "wind_direction_10m_member05": [75],
         }
         return httpx.Response(200, json={"hourly": hourly}, request=httpx.Request("GET", url))
 
@@ -90,4 +94,8 @@ def test_ensemble_routes_to_rio_global_and_retains_europe_seamless(monkeypatch):
     rio = client.get("/api/forecast-ensemble", params=RIO).json()
     europe = client.get("/api/forecast-ensemble", params=NL).json()
     assert models == [rio["model"], europe["model"]] == ["icon_global", "icon_seamless"]
-    assert rio["n_members"] == 2 and rio["spread_kt"] > 0
+    assert rio["n_members"] == 5 and rio["spread_kt"] > 0
+    direction = rio["twd"]
+    assert direction["p50_dev"][0] != 0
+    assert round((direction["p50"][0] + direction["p50_dev"][0]) % 360, 1) == 352
+    assert direction["p50_dev"][1] is None

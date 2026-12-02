@@ -40,6 +40,7 @@ globalThis.overviewMap = (() => {
   let forecastMarker = null;
   let chosenHour = null;
   let forecast = null;
+  let forecastReference = null;
   let validation = null;
   let coastal = null;
   let layoutFrame = 0;
@@ -401,7 +402,10 @@ globalThis.overviewMap = (() => {
   }
 
   function stationWindReading(point, maxAge) {
-    const text = windText(windSpeed(point?.ws_ms), point?.wd_deg, windSpeed(point?.gust_ms));
+    const text = [
+      windText(windSpeed(point?.ws_ms), point?.wd_deg, windSpeed(point?.gust_ms)),
+      point?.direction_variable ? 'Variable direction' : '',
+    ].filter(Boolean).join(' · ');
     return text && point?.time_utc ? {
       name: 'Wind', time: point.time_utc, values: [text], stale: Date.now() - Date.parse(point.time_utc) > maxAge * 60_000,
     } : null;
@@ -496,7 +500,7 @@ globalThis.overviewMap = (() => {
     }
     for (const point of [...(evidence?.observation_points || []), ...(coastal?.observation_points || [])]) {
       const prior = newest.get(point.station_id);
-      if (!prior || Date.parse(point.time_utc) > Date.parse(prior.time_utc)) newest.set(point.station_id, point);
+      if (!prior || Date.parse(point.time_utc) >= Date.parse(prior.time_utc)) newest.set(point.station_id, point);
       addWindPoint(point.station_id, {time_utc: point.time_utc, obs_ws_ms: point.ws_ms, obs_wd_deg: point.wd_deg});
     }
     for (const [id, points] of Object.entries(coastal?.observation_history || {})) {
@@ -694,7 +698,7 @@ globalThis.overviewMap = (() => {
   function pointForecast(time = chosenHour, fallbackModelId) {
     const models = forecast?.models || [];
     const blend = forecast?.blend?.hours?.length ? forecast.blend : null;
-    let model = blend || models.find(model => model.model_id === forecast.winner_model_id) || models[0];
+    let model = forecastReference || blend || models.find(model => model.model_id === forecast.winner_model_id) || models[0];
     const hours = model?.hours || [];
     const selected = appTime.parse(time).getTime();
     const firstFuture = hours.find(hour => Date.parse(hour.time_utc) >= Date.now());
@@ -705,11 +709,12 @@ globalThis.overviewMap = (() => {
       hour = model?.hours?.find(item => appTime.parse(item.time_utc).getTime() === selected);
     }
     if (!hour) return null;
+    const adjusted = model === blend || model === forecastReference;
     return {
-      hour, name: model === blend ? 'Model blend' : wrfNames[model.model_id] || modelNames[model.model_id] || model.model_id,
-      speed: windSpeed(model === blend ? hour.corrected_ws_ms ?? hour.ws_ms : hour.ws_ms),
-      direction: model === blend ? hour.corrected_wd_deg ?? hour.wd_deg : hour.wd_deg,
-      gust: windSpeed(model === blend ? hour.corrected_gust_ms ?? hour.gust_ms : hour.gust_ms),
+      hour, name: model === blend ? 'Calibrated blend' : wrfNames[model.model_id] || modelNames[model.model_id] || model.model_id,
+      speed: windSpeed(adjusted ? hour.corrected_ws_ms ?? hour.ws_ms : hour.ws_ms),
+      direction: adjusted ? hour.corrected_wd_deg ?? hour.wd_deg : hour.wd_deg,
+      gust: windSpeed(adjusted ? hour.corrected_gust_ms ?? hour.gust_ms : hour.gust_ms),
     };
   }
 
@@ -747,6 +752,7 @@ globalThis.overviewMap = (() => {
       coastal = null;
       validation = null;
       forecast = null;
+      forecastReference = null;
       chosenHour = null;
       wrfCache.clear();
       wrfModelChosen = false;
@@ -767,6 +773,7 @@ globalThis.overviewMap = (() => {
 
   function renderForecast(data, evidence) {
     forecast = data;
+    forecastReference = null;
     if (!data) chosenHour = null;
     validation = evidence || data;
     renderObservations();
@@ -800,13 +807,19 @@ globalThis.overviewMap = (() => {
     refreshWrf();
   }
 
+  function setForecastReference(model) {
+    if (model === forecastReference) return;
+    forecastReference = model;
+    renderPoint();
+  }
+
   appTime.onChange(() => {
     renderPoint();
     renderObservations();
     renderWrfTimeChoices(true);
     if (wrfDisplayed) showWrfStatus(wrfDisplayed.grid);
   });
-  return {sync, setLocation, renderForecast, renderCoastal, renderValidation, focusStation, setForecastHour, setRadar, renderCards, timeline};
+  return {sync, setLocation, renderForecast, renderCoastal, renderValidation, focusStation, setForecastHour, setForecastReference, setRadar, renderCards, timeline};
 })();
 
 globalThis.renderOverviewObservations = globalThis.overviewMap.renderCards;

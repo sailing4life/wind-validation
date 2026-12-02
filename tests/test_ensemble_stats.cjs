@@ -48,10 +48,10 @@ test('Forecast and Briefing compare whole UTC hours, preserving native traces an
   context.appTime.plot = capture;
   for (const name of ['computeEnsembleStats', 'ensembleWindTraces', 'forecastComparisonSeries',
     'comparisonSeriesLabel', 'modelRunTransitions', 'forecastRunMarkers', 'forecastWindTraces',
-    'overviewComparisonTraces']) loadFunction(context, 'forecast.js', name);
+    'fcPlotTime', 'overviewComparisonTraces']) loadFunction(context, 'forecast.js', name);
   for (const name of ['renderBriefingEnsembleCharts', 'bfConfidenceAuto']) loadFunction(context, 'briefing.js', name);
 
-  const overview = context.overviewComparisonTraces(models, models[0], 1, true);
+  const overview = context.overviewComparisonTraces(models, 1, true);
   graphs.set('overviewSpeed', overview.filter(trace => !trace.yaxis));
   graphs.set('overviewDirection', overview.filter(trace => trace.yaxis === 'y2'));
   context.renderBriefingEnsembleCharts(true);
@@ -75,26 +75,63 @@ test('Forecast and Briefing compare whole UTC hours, preserving native traces an
     const markers = graphs.get(id).filter(trace => trace.marker?.symbol === 'diamond');
     assert.deepEqual(Array.from(markers, trace => trace.legendgroup), ['ecmwf', 'archive']);
     assert.deepEqual(Array.from(markers[0].x), ['2026-11-30T09:00:00Z', '2026-11-30T11:00:00Z']);
-    assert.deepEqual(Array.from(markers[0].y), expectedWind);
+    assert.deepEqual(Array.from(markers[0].y, value => +value.toFixed(1)), expectedWind);
     assert.deepEqual(Array.from(markers[0].customdata), ['2026-11-30 00:00 UTC', '2026-11-30 06:00 UTC']);
     assert.deepEqual(Array.from(markers[1].x), ['2026-11-30T09:00:00Z']);
   }
 });
 
 
-test('ICON-EPS direction ribbon stays continuous through north and preserves gaps', () => {
-  let result;
+function renderEps(data, models = []) {
+  const plots = new Map();
   const context = vm.createContext({
-    _ensembleData: {twd: {times: ['01', '02', '03', '04'], p50: [355, 4, null, 8],
-      p10_dev: [-12, -10, null, -8], p25_dev: [-4, -2, null, -3],
-      p75_dev: [4, 2, null, 3], p90_dev: [12, 10, null, 8]}},
-    renderEpsRibbon: (...args) => { result = args; },
+    _ensembleData: data, forecastData: {models}, MS_TO_KT: 1.94384,
+    document: {getElementById: id => ({id})},
+    LIGHT_LAYOUT: {}, LIGHT_XAXIS: {}, LIGHT_YAXIS: title => ({title}),
+    overviewModelName: model => model.provider,
+    fcLocalPlot: (element, traces, layout) => plots.set(element.id, {traces, layout}),
   });
-  for (const name of ['unwrapWindDirections', '_renderEpsTwdChart']) loadFunction(context, 'forecast.js', name);
-  context._renderEpsTwdChart();
-  assert.deepEqual(Array.from(result[3]), [355, 364, null, 368]);
-  assert.deepEqual(Array.from(result[2], values => Array.from(values)), [
-    [343, 354, null, 360], [351, 362, null, 365], [359, 366, null, 371], [367, 374, null, 376],
-  ]);
-  assert.equal(result[4], true);
+  vm.runInContext(source('timezone.js'), context);
+  for (const name of ['fcPlotTime', 'unwrapWindDirections', 'renderEpsBoxes', '_renderEpsTwsChart', '_renderEpsTwdChart']) {
+    loadFunction(context, 'forecast.js', name);
+  }
+  if (data.tws) context._renderEpsTwsChart();
+  if (data.twd) context._renderEpsTwdChart();
+  return plots;
+}
+
+test('ICON-EPS speed uses reported whiskers and quartiles at native half-hour slots', () => {
+  const times = ['2026-12-02T13:00:00Z', '2026-12-02T10:30:00-03:00', '2026-12-02T14:00:00Z'];
+  const data = {model: 'icon_global', tws: {times, p10: [4, 5, null], p25: [6, 8, null],
+    p50: [10, 11, null], p75: [11, 12, null], p90: [14, 16, null]}};
+  const wrf = {model_id: 'wrf_rio', provider: 'WRF 1 km', comparison_only: true, hours: [{time_utc: times[0], ws_ms: 20}]};
+  const icon = {model_id: 'icon_global', provider: 'ICON Global', hours: [{time_utc: times[0], ws_ms: 4}]};
+  const {traces} = renderEps(data, [wrf, icon]).get('fcIconEpsTwsChart');
+  const box = traces.find(trace => trace.type === 'box');
+  assert.deepEqual(Array.from(box.x), times.slice(0, 2).map(Date.parse));
+  assert.equal(box.width, 30 * 60_000 * .54);
+  assert.deepEqual(Array.from(box.lowerfence), [4, 5]);
+  assert.deepEqual(Array.from(box.q1), [6, 8]);
+  assert.deepEqual(Array.from(box.median), [10, 11]);
+  assert.deepEqual(Array.from(box.q3), [11, 12]);
+  assert.deepEqual(Array.from(box.upperfence), [14, 16]);
+  assert.ok(traces.some(trace => trace.name === 'ICON Global (det.)'));
+});
+
+test('ICON-EPS direction boxes use unwrapped true medians and keep an archive mean distinct', () => {
+  const times = ['13:00', '14:00', '15:00', '16:00'].map(time => '2026-12-02T' + time + ':00Z');
+  const {traces, layout} = renderEps({twd: {times, p50: [355, 4, null, 8],
+    p10_dev: [-12, -10, null, -8], p25_dev: [-4, -2, null, 3], p50_dev: [2, 1, null, null],
+    p75_dev: [4, 2, null, 8], p90_dev: [12, 10, null, 12]}}).get('fcIconEpsTwdChart');
+  const box = traces.find(trace => trace.type === 'box');
+  assert.deepEqual(Array.from(box.median), [357, 365]);
+  assert.deepEqual(Array.from(box.lowerfence), [343, 354]);
+  assert.deepEqual(Array.from(box.upperfence), [367, 374]);
+  assert.deepEqual(Array.from(box.x), times.slice(0, 2).map(Date.parse));
+  assert.match(traces[1].customdata[1], /Median 5°/);
+  assert.equal(traces[2].name, 'Circular mean (archive)');
+  assert.deepEqual(Array.from(traces[2].y), [368]);
+  assert.equal(layout.shapes.at(-1).y0, 371);
+  assert.equal(layout.shapes.at(-1).y1, 376);
+  assert.ok(layout.yaxis.ticktext.includes('0°'));
 });

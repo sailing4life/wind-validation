@@ -789,14 +789,28 @@ class ValidationService:
                 series.update(provider=model.provider, comparison_only=True, retrospective=model.model_id in late_imports)
             time_series.append(series)
 
+        coastal_history = {}
+        if country == "BR" and not rolling and self.settings.live_observations_enabled:
+            coastal_reader = getattr(self.broker, "coastal_wind_history", None)
+            if coastal_reader is not None:
+                coastal_history = coastal_reader({station.station_id for station in stations}, window_start, window_end)
         station_series = []
         for station in stations:
             station_obs: dict[datetime, list[float]] = defaultdict(list)
             station_directions: dict[datetime, list[float]] = defaultdict(list)
-            for obs in observations:
-                if obs.station_id == station.station_id:
-                    station_obs[obs.time_utc.replace(minute=0, second=0, microsecond=0)].append(obs.ws_ms)
-                    station_directions[obs.time_utc.replace(minute=0, second=0, microsecond=0)].append(obs.wd_deg)
+            native_wind = coastal_history.get(station.station_id)
+            if native_wind:
+                for reading in native_wind:
+                    hour = reading["time_utc"].replace(minute=0, second=0, microsecond=0)
+                    station_obs[hour].append(reading["obs_ws_ms"])
+                    if reading["obs_wd_deg"] is not None:
+                        station_directions[hour].append(reading["obs_wd_deg"])
+            else:
+                for obs in observations:
+                    if obs.station_id == station.station_id:
+                        hour = obs.time_utc.replace(minute=0, second=0, microsecond=0)
+                        station_obs[hour].append(obs.ws_ms)
+                        station_directions[hour].append(obs.wd_deg)
             points = []
             for hour in axis:
                 point = {"time_utc": hour, "obs_ws_ms": (sum(station_obs[hour]) / len(station_obs[hour])) if station_obs[hour] else None}
