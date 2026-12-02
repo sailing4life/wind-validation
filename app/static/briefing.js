@@ -451,7 +451,9 @@ function bfCurrentQuery() {
 
 async function bfGetCurrentData(query = bfCurrentQuery()) {
   if (!query) return null;
-  if (_bfCurrentData?.query === query && Date.now() - _bfCurrentData.checkedAt < 15 * 60000) return _bfCurrentData.payload;
+  const cachedStatus = _bfCurrentData?.payload.current?.status;
+  const ttl = cachedStatus === 'unavailable' || cachedStatus === 'partial' ? 60_000 : 15 * 60_000;
+  if (_bfCurrentData?.query === query && Date.now() - _bfCurrentData.checkedAt < ttl) return _bfCurrentData.payload;
   if (_bfCurrentRequest?.query === query) return _bfCurrentRequest.pending;
   const pending = fetch(`/api/ocean-current?${query}`).then(response => {
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -593,7 +595,7 @@ function _bfRenderCurrentChart(payload) {
     link.href = bfSourceUrl(url);
     link.target = '_blank';
     link.rel = 'noopener noreferrer';
-    link.textContent = `\${name} ↗`;
+    link.textContent = name + ' ↗';
     links.append(link);
   }
   const interval = current.interval_minutes > 0 ? `${current.interval_minutes} min steps` : '';

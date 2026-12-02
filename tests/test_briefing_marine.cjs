@@ -106,6 +106,9 @@ test('Rio current uses native forecast speed and set, leaving slack set unspecif
   assert.equal(elements.bfCurrentChart.data, undefined);
   assert.equal(elements.bfCurrentStatus.textContent, 'No model coverage at this pin.');
   assert.equal(elements.bfTideTable.hidden, false);
+  assert.deepEqual(elements.bfCurrentLinks.children.map(link => link.textContent), [
+    'Ilha Fiscal tide source ↗', 'Guanabara Bay current forecast ↗',
+  ]);
 });
 
 test('Rio current queries the selected UTC instants with padding reserved for tide extremes', () => {
