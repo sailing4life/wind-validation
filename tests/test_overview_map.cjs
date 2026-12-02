@@ -18,9 +18,12 @@ function fixture({wrf = false} = {}) {
     click() { this.events.click?.(); },
     scrollIntoView() {},
     getContext() {
+      let drawnImage;
       return {
         createImageData: (w, h) => ({data: new Uint8ClampedArray(w * h * 4)}),
         putImageData: pixels => { this.pixels = pixels.data; },
+        drawImage: image => { drawnImage = image; },
+        getImageData: () => ({data: drawnImage.pixels}),
       };
     },
     toDataURL() { return 'data:image/png;base64,grid'; },
@@ -108,6 +111,7 @@ function fixture({wrf = false} = {}) {
     observationGroup, nowStations, overview, openedHistories, renderTable: context.renderOverviewObservations,
     elements, panes, requests, canvases, timelineEvents,
     activateForecast(active) { forecastTabActive = active; },
+    moveMap() { mapEvents.get('moveend')(); },
     setReliefCoverage(covered) { reliefCovered = covered; mapEvents.get('moveend')(); },
   };
 }
@@ -178,6 +182,33 @@ test('radar attaches to Overview and clears without changing the forecast pin', 
   assert.ok(f.mapLayers.has(layer));
   await f.controller.setRadar(null);
   assert.ok(!f.mapLayers.has(layer));
+});
+
+test('radar reports echoes only when the projected map view contains a visible pixel', async () => {
+  const f = fixture();
+  f.controller.sync();
+  const rect = (left, top, width, height) => ({left, top, width, height, right: left + width, bottom: top + height});
+  let view = rect(10, 10, 30, 30);
+  f.container.getBoundingClientRect = () => view;
+  const states = [];
+  const done = f.controller.setRadar({image_url: '/api/radar/frame.png', bounds: [[-23, -44], [-22, -43]]},
+    () => states.push(f.controller.radarEchoState()));
+  const layer = [...f.mapLayers].find(layer => layer.url);
+  const pixels = new Uint8ClampedArray(16);
+  pixels[15] = 255;
+  layer.getElement = () => ({
+    naturalWidth: 2, naturalHeight: 2, pixels, getBoundingClientRect: () => rect(0, 0, 100, 100),
+  });
+  layer.events.load();
+  await done;
+
+  assert.equal(f.controller.radarEchoState(), 'clear');
+  view = rect(60, 60, 20, 20);
+  f.moveMap();
+  view = rect(101, 101, 20, 20);
+  f.moveMap();
+  assert.deepEqual(states, ['echoes', 'outside']);
+  assert.equal(f.canvases.length, 1);
 });
 
 test('Rio relief stays below weather layers and falls back outside its coverage', () => {

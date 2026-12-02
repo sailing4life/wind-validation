@@ -81,11 +81,15 @@ globalThis.overviewMap = (() => {
       layoutFrame = 0;
       if (container.clientWidth && container.clientHeight) map.invalidateSize({animate: false});
       showRioRelief();
+      radar?.onViewChange?.();
     });
   }
 
   if (typeof ResizeObserver !== 'undefined') new ResizeObserver(resizeMap).observe(container);
-  map.on?.('moveend zoomend', showRioRelief);
+  map.on?.('moveend zoomend', () => {
+    showRioRelief();
+    radar?.onViewChange?.();
+  });
 
   function sync() {
     const forecastTab = document.getElementById('tab-forecast');
@@ -113,7 +117,7 @@ globalThis.overviewMap = (() => {
     refreshWrf();
   }
 
-  function setRadar(frame) {
+  function setRadar(frame, onViewChange) {
     const key = frame?.image_url;
     if (key && radar?.key === key) return radar.done;
     if (radar) {
@@ -127,9 +131,45 @@ globalThis.overviewMap = (() => {
     const done = new Promise(resolve => { finish = resolve; });
     layer.once('load', () => finish(true));
     layer.once('error', () => finish(false));
-    radar = {key, layer, done, finish};
+    radar = {key, layer, done, finish, onViewChange};
     if (onForecast) map.addLayer(layer);
     return done;
+  }
+
+  function radarEchoState() {
+    const image = radar?.layer.getElement?.();
+    if (!onForecast || !image?.naturalWidth) return null;
+    const {naturalWidth: width, naturalHeight: height} = image;
+    const frame = image.getBoundingClientRect();
+    const view = container.getBoundingClientRect();
+    if (!frame.width || !frame.height || !view.width || !view.height) return null;
+
+    // Sample the same projected rectangle that Leaflet draws on the map.
+    const left = Math.max(0, Math.floor((view.left - frame.left) * width / frame.width));
+    const top = Math.max(0, Math.floor((view.top - frame.top) * height / frame.height));
+    const right = Math.min(width, Math.ceil((view.right - frame.left) * width / frame.width));
+    const bottom = Math.min(height, Math.ceil((view.bottom - frame.top) * height / frame.height));
+    if (left >= right || top >= bottom) return 'outside';
+
+    if (radar.pixels === undefined) {
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const context = canvas.getContext('2d');
+        context.drawImage(image, 0, 0);
+        radar.pixels = context.getImageData(0, 0, width, height).data;
+      } catch {
+        radar.pixels = null;
+      }
+    }
+    if (!radar.pixels) return null;
+    for (let row = top; row < bottom; row++) {
+      for (let col = left; col < right; col++) {
+        if (radar.pixels[(row * width + col) * 4 + 3]) return 'echoes';
+      }
+    }
+    return 'clear';
   }
 
   function wrfPane(name, zIndex) {
@@ -819,7 +859,7 @@ globalThis.overviewMap = (() => {
     renderWrfTimeChoices(true);
     if (wrfDisplayed) showWrfStatus(wrfDisplayed.grid);
   });
-  return {sync, setLocation, renderForecast, renderCoastal, renderValidation, focusStation, setForecastHour, setForecastReference, setRadar, renderCards, timeline};
+  return {sync, setLocation, renderForecast, renderCoastal, renderValidation, focusStation, setForecastHour, setForecastReference, setRadar, radarEchoState, renderCards, timeline};
 })();
 
 globalThis.renderOverviewObservations = globalThis.overviewMap.renderCards;
