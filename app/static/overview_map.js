@@ -7,6 +7,22 @@ globalThis.overviewMap = (() => {
   const coastalArchiveStations = new Set(['RJ-4', 'SANTA-CRUZ']);
   const modelNames = {ecmwf_global: 'ECMWF IFS', gfs_global: 'GFS', icon_global: 'ICON Global'};
   const knotsPerMetrePerSecond = 1.943844;
+  const wrfControls = document.getElementById('overviewWrfControls');
+  const wrfToggle = document.getElementById('overviewWrfToggle');
+  const wrfModel = document.getElementById('overviewWrfModel');
+  const wrfTime = document.getElementById('overviewWrfTime');
+  const wrfFit = document.getElementById('overviewWrfFit');
+  const wrfStatus = document.getElementById('overviewWrfStatus');
+  const wrfLegend = document.getElementById('overviewWrfLegend');
+  const wrfNames = {wrf_rio: 'WRF 1 km', wrf_333m: 'WRF 333 m'};
+  const wrfColours = [[220, 239, 233], [117, 196, 210], [85, 184, 129], [241, 163, 68], [200, 95, 94]];
+  const wrfCache = new Map();
+  let wrfDisplayed = null;
+  let wrfRequest = null;
+  let wrfModelChosen = false;
+  let wrfTimeChoice = '';
+  let wrfTimes = [];
+  let wrfTimeOptions = null;
   let onForecast = false;
   let currentLocation = null;
   let forecastMarker = null;
@@ -49,6 +65,7 @@ globalThis.overviewMap = (() => {
       if (radar) map.removeLayer(radar.layer);
     }
     resizeMap();
+    refreshWrf();
   }
 
   function setRadar(frame) {
@@ -69,6 +86,204 @@ globalThis.overviewMap = (() => {
     if (onForecast) map.addLayer(layer);
     return done;
   }
+
+  function wrfPane(name, zIndex) {
+    const pane = map.getPane(name) || map.createPane(name);
+    pane.style.zIndex = zIndex;
+    pane.style.pointerEvents = 'none';
+    return name;
+  }
+
+  function wrfGridImage(grid) {
+    const width = grid.longitudes.length, height = grid.latitudes.length;
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext('2d');
+    const pixels = context.createImageData(width, height);
+    for (let row = 0; row < height; row++) {
+      for (let col = 0; col < width; col++) {
+        const index = row * width + col;
+        const u = grid.u10[index], v = grid.v10[index];
+        if (!Number.isFinite(u) || !Number.isFinite(v)) continue;
+        const colour = Math.min(4, Math.hypot(u, v) * knotsPerMetrePerSecond / 8);
+        const lower = Math.floor(colour);
+        const fraction = colour - lower;
+        const a = wrfColours[lower], b = wrfColours[Math.min(4, lower + 1)];
+        const pixel = ((height - row - 1) * width + col) * 4;
+        for (let band = 0; band < 3; band++) pixels.data[pixel + band] = a[band] + fraction * (b[band] - a[band]);
+        pixels.data[pixel + 3] = 255;
+      }
+    }
+    context.putImageData(pixels, 0, 0);
+    return canvas.toDataURL();
+  }
+
+  function wrfWindArrow(u, v) {
+    const bearing = Math.atan2(u, v) * 180 / Math.PI;
+    const shape = Math.hypot(u, v) < 0.5
+      ? '<circle cx="9" cy="9" r="2"/>'
+      : '<path d="M9 15V3m-4 4 4-4 4 4"/>';
+    return L.divIcon({
+      className: 'overview-wrf-arrow', iconSize: [18, 18], iconAnchor: [9, 9],
+      html: `<svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" style="transform:rotate(${bearing}deg)" fill="none" stroke-linecap="round" stroke-linejoin="round"><g stroke="#fff" stroke-width="3.3" opacity=".8">${shape}</g><g stroke="#183451" stroke-width="1.45">${shape}</g></svg>`,
+    });
+  }
+
+  function wrfBounds({latitudes, longitudes}) {
+    return [[latitudes[0], longitudes[0]], [latitudes.at(-1), longitudes.at(-1)]];
+  }
+
+  function drawWrfGrid(grid) {
+    const {latitudes, longitudes, u10, v10} = grid;
+    const width = longitudes?.length, height = latitudes?.length;
+    if (!(width > 1 && height > 1) || u10?.length !== width * height || v10?.length !== u10.length) {
+      throw new Error('Empty WRF grid.');
+    }
+    const layers = [L.imageOverlay(
+      wrfGridImage(grid), wrfBounds(grid),
+      {pane: wrfPane('overviewWrfShading', 390), opacity: 0.44, interactive: false},
+    )];
+    const arrowPane = wrfPane('overviewWrfArrows', 420);
+    const rowStep = Math.ceil(height / 10), colStep = Math.ceil(width / 12);
+    for (let row = Math.floor(rowStep / 2); row < height; row += rowStep) {
+      for (let col = Math.floor(colStep / 2); col < width; col += colStep) {
+        const index = row * width + col;
+        if (!Number.isFinite(u10[index]) || !Number.isFinite(v10[index])) continue;
+        layers.push(L.marker([latitudes[row], longitudes[col]], {
+          pane: arrowPane, icon: wrfWindArrow(u10[index], v10[index]),
+          interactive: false, keyboard: false,
+        }));
+      }
+    }
+    return L.layerGroup(layers);
+  }
+
+  function renderWrfTimeChoices(relabel = false) {
+    if (!wrfTime) return;
+    if (relabel || wrfTimeOptions !== wrfTimes) {
+      const option = (value, label) => {
+        const element = document.createElement('option');
+        element.value = value;
+        element.textContent = label;
+        return element;
+      };
+      wrfTime.replaceChildren(option('', 'Follow forecast'), ...wrfTimes.map(time => option(time, appTime.format(time))));
+      wrfTimeOptions = wrfTimes;
+    }
+    wrfTime.value = wrfTimeChoice;
+    wrfTime.disabled = !wrfToggle.checked || !wrfTimes.length;
+  }
+
+  function showWrfStatus(grid) {
+    if (!wrfStatus) return;
+    const name = wrfNames[grid.model_id];
+    wrfStatus.textContent = `${name} · ${appTime.format(grid.time_utc)} · ${appTime.label()} · run ${appTime.format(grid.run_time_utc)}`;
+    wrfStatus.title = `Model run ${new Date(grid.run_time_utc).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+  }
+
+  function clearWrfGrid() {
+    if (wrfRequest) wrfRequest.controller.abort();
+    wrfRequest = null;
+    if (wrfDisplayed) map.removeLayer(wrfDisplayed.layer);
+    wrfDisplayed = null;
+    if (wrfLegend) wrfLegend.hidden = true;
+    if (wrfFit) wrfFit.disabled = true;
+    if (wrfStatus) {
+      wrfStatus.textContent = '';
+      wrfStatus.title = '';
+    }
+  }
+
+  function showWrfGrid(key, grid) {
+    const layer = drawWrfGrid(grid);
+    wrfTimes = grid.valid_times_utc || [];
+    renderWrfTimeChoices();
+    showWrfStatus(grid);
+    wrfDisplayed = {key, grid, layer};
+    map.addLayer(layer);
+    if (wrfLegend) wrfLegend.hidden = false;
+    if (wrfFit) wrfFit.disabled = false;
+  }
+
+  async function refreshWrf() {
+    if (!wrfControls || !wrfToggle) return;
+    const pos = pointCoordinates(currentLocation);
+    const rio = pos && appTime.isRio(currentLocation);
+    wrfControls.hidden = !rio;
+    if (!onForecast || !rio || !wrfToggle.checked) {
+      clearWrfGrid();
+      if (wrfTime) wrfTime.disabled = true;
+      return;
+    }
+    const nativeModels = forecast?.models?.filter(model => wrfNames[model.model_id] && model.native_grib_id) || [];
+    const preferred = nativeModels.find(model => model.model_id === 'wrf_rio') || nativeModels[0];
+    if (wrfModel && !wrfModelChosen && preferred && wrfModel.value !== preferred.model_id) {
+      wrfModel.value = preferred.model_id;
+      wrfTimeChoice = '';
+      wrfTimes = [];
+    }
+    const model = wrfModel?.value || preferred?.model_id || 'wrf_rio';
+    const nativeModel = nativeModels.find(series => series.model_id === model);
+    if (!wrfTimes.length) wrfTimes = nativeModel?.hours?.map(hour => hour.time_utc) || [];
+    renderWrfTimeChoices();
+    const run = nativeModel?.native_grib_id;
+    const requested = wrfTimeChoice || chosenHour || pointForecast()?.hour.time_utc;
+    const params = new URLSearchParams({lat: pos[0], lon: pos[1], model_id: model});
+    if (run) params.set('run_id', run);
+    const time = appTime.parse(requested);
+    if (Number.isFinite(time.getTime())) params.set('time_utc', time.toISOString());
+    const key = params.toString();
+    if (wrfRequest?.key === key || wrfDisplayed?.key === key) return;
+    clearWrfGrid();
+    const cached = wrfCache.get(key);
+    if (cached && (run || Date.now() - cached.checkedAt < 60_000)) {
+      showWrfGrid(key, cached.grid);
+      return;
+    }
+    const request = {key, controller: new AbortController()};
+    wrfRequest = request;
+    if (wrfStatus) wrfStatus.textContent = 'Loading WRF wind…';
+    try {
+      const response = await fetch(`/api/wrf/wind-grid?${key}`, {signal: request.controller.signal});
+      if (wrfRequest !== request) return;
+      if (response.status === 404) {
+        if (wrfModel && !wrfModelChosen && !nativeModels.length && model === 'wrf_rio') {
+          wrfModel.value = 'wrf_333m';
+          wrfRequest = null;
+          refreshWrf();
+          return;
+        }
+        if (wrfStatus) wrfStatus.textContent = `No archived ${wrfNames[model]} wind for this time and area.`;
+        return;
+      }
+      if (!response.ok) throw new Error('WRF request failed.');
+      const grid = await response.json();
+      if (wrfRequest !== request) return;
+      showWrfGrid(key, grid);
+      wrfCache.set(key, {grid, checkedAt: Date.now()});
+      if (wrfCache.size > 6) wrfCache.delete(wrfCache.keys().next().value);
+    } catch (error) {
+      if (wrfRequest === request && wrfStatus) wrfStatus.textContent = 'WRF wind layer is temporarily unavailable.';
+    } finally {
+      if (wrfRequest === request) wrfRequest = null;
+    }
+  }
+
+  wrfToggle?.addEventListener('change', refreshWrf);
+  wrfModel?.addEventListener('change', () => {
+    wrfModelChosen = true;
+    wrfTimeChoice = '';
+    wrfTimes = [];
+    refreshWrf();
+  });
+  wrfTime?.addEventListener('change', () => {
+    wrfTimeChoice = wrfTime.value;
+    refreshWrf();
+  });
+  wrfFit?.addEventListener('click', () => {
+    if (wrfDisplayed) map.fitBounds(wrfBounds(wrfDisplayed.grid), {padding: [16, 16], maxZoom: 13});
+  });
 
   function pointCoordinates(item) {
     return Number.isFinite(item?.lat) && Number.isFinite(item?.lon) ? [item.lat, item.lon] : null;
@@ -432,6 +647,11 @@ globalThis.overviewMap = (() => {
       validation = null;
       forecast = null;
       chosenHour = null;
+      wrfCache.clear();
+      wrfModelChosen = false;
+      wrfTimeChoice = '';
+      wrfTimes = [];
+      if (wrfModel) wrfModel.value = 'wrf_rio';
       forecastMarker?.closePopup();
       const coords = pointCoordinates(location);
       if (coords && appTime.isRio(location)) map.setView(coords, 12, {animate: false});
@@ -439,6 +659,7 @@ globalThis.overviewMap = (() => {
     }
     renderObservations();
     renderPoint();
+    refreshWrf();
   }
 
   function renderForecast(data, evidence) {
@@ -447,6 +668,7 @@ globalThis.overviewMap = (() => {
     validation = evidence || data;
     renderObservations();
     renderPoint();
+    refreshWrf();
   }
 
   function renderCoastal(data) {
@@ -468,12 +690,19 @@ globalThis.overviewMap = (() => {
     return true;
   }
 
-  function setForecastHour(time) {
+  function setForecastHour(time, selectedByUser = false) {
+    if (chosenHour !== (time || null) || selectedByUser) wrfTimeChoice = '';
     chosenHour = time || null;
     renderPoint();
+    refreshWrf();
   }
 
-  appTime.onChange(() => { renderPoint(); renderObservations(); });
+  appTime.onChange(() => {
+    renderPoint();
+    renderObservations();
+    renderWrfTimeChoices(true);
+    if (wrfDisplayed) showWrfStatus(wrfDisplayed.grid);
+  });
   return {sync, setLocation, renderForecast, renderCoastal, renderValidation, focusStation, setForecastHour, setRadar, renderCards};
 })();
 

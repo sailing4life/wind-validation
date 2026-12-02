@@ -4,7 +4,7 @@ const {readFileSync} = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-function fixture() {
+function fixture({wrf = false} = {}) {
   const element = (tag = '') => ({
     tag, children: [], style: {}, events: {}, hidden: false, clientWidth: 600, clientHeight: 400,
     append(...children) {
@@ -17,6 +17,13 @@ function fixture() {
     addEventListener(name, listener) { this.events[name] = listener; },
     click() { this.events.click?.(); },
     scrollIntoView() {},
+    getContext() {
+      return {
+        createImageData: (w, h) => ({data: new Uint8ClampedArray(w * h * 4)}),
+        putImageData: pixels => { this.pixels = pixels.data; },
+      };
+    },
+    toDataURL() { return 'data:image/png;base64,grid'; },
   });
   const container = element('map');
   const sidebar = element('sidebar');
@@ -29,17 +36,28 @@ function fixture() {
     sidebarMapHome: sidebar, fcOverviewMapHost: host, fcOverview: overview, fcNowStations: nowStations,
     'tab-forecast': {classList: {contains: () => forecastTabActive}},
   };
+  if (wrf) {
+    for (const id of ['Controls', 'Toggle', 'Model', 'Time', 'Fit', 'Status', 'Legend']) {
+      elements[`overviewWrf${id}`] = element(id);
+    }
+    elements.overviewWrfToggle.checked = true;
+    elements.overviewWrfModel.value = 'wrf_rio';
+  }
+  const panes = new Map(), requests = [], canvases = [];
   const mapLayers = new Set();
   const map = {
     getContainer: () => container, addLayer: layer => mapLayers.add(layer), removeLayer: layer => mapLayers.delete(layer),
     setView() {}, getBounds: () => ({contains: () => true}), invalidateSize() {},
     panTo(coords) { this.lastCenter = coords; },
+    fitBounds(bounds, options) { this.lastFit = {bounds, options}; },
+    getPane: name => panes.get(name),
+    createPane(name) { const pane = element(name); panes.set(name, pane); return pane; },
   };
   const observationGroup = {
     layers: [], clearLayers() { this.layers.length = 0; },
   };
   const layers = {
-    layerGroup: () => observationGroup, divIcon: options => options,
+    layerGroup: children => children ? {layers: children} : observationGroup, divIcon: options => options,
     marker(coords, options) {
       return {
         coords, options, isPopupOpen() { return this.popupOpen; },
@@ -58,9 +76,19 @@ function fixture() {
   const openedHistories = [];
   const context = vm.createContext({
     map, L: layers, stationLayer, obsLayer,
-    document: {getElementById: id => elements[id], createElement: element},
+    document: {getElementById: id => elements[id], createElement(tag) {
+      const e = element(tag);
+      if (tag === 'canvas') canvases.push(e);
+      return e;
+    }},
     requestAnimationFrame: callback => { callback(); return 0; },
-    appTime: {format: iso => iso, onChange() {}, isRio: () => true},
+    appTime: {format: iso => iso, parse: iso => new Date(iso || NaN), label: () => 'Rio · UTC−03:00',
+      onChange() {}, isRio: location => location?.lat < 0},
+    URLSearchParams, AbortController,
+    fetch: (url, {signal}) => new Promise(resolve => requests.push({
+      params: new URL(url, 'https://wind-validation.invalid').searchParams, signal,
+      resolve: (grid, status = 200) => resolve({status, ok: status === 200, json: async () => grid}),
+    })),
     fcAge: () => 'just now', rioPointSelected: () => true,
     openForecastStation: (id, detail) => openedHistories.push({id, ...JSON.parse(JSON.stringify(detail))}),
     rioBuoyReadings: buoy => buoy.wave_height_m == null
@@ -70,6 +98,7 @@ function fixture() {
   return {
     controller: context.overviewMap, container, sidebar, host, map, mapLayers, stationLayer, obsLayer,
     observationGroup, nowStations, overview, openedHistories, renderTable: context.renderOverviewObservations,
+    elements, panes, requests, canvases,
     activateForecast(active) { forecastTabActive = active; },
   };
 }
@@ -140,6 +169,77 @@ test('radar attaches to Overview and clears without changing the forecast pin', 
   assert.ok(f.mapLayers.has(layer));
   await f.controller.setRadar(null);
   assert.ok(!f.mapLayers.has(layer));
+});
+
+test('WRF follows the forecast card, can select native half hours, and stays below observations', async () => {
+  const f = fixture({wrf: true});
+  const time = '2026-12-02T09:00:00.000Z', halfHour = '2026-12-02T09:30:00.000Z';
+  const run = '2026-12-02T00:00:00Z';
+  const grid = {
+    model_id: 'wrf_333m', run_id: 'fine-run', run_time_utc: run,
+    time_utc: halfHour, valid_times_utc: [halfHour],
+    latitudes: [-23, -22.8], longitudes: [-43.25, -43.0],
+    u10: [8, null, 0, 0], v10: [0, null, 0, 6],
+  };
+  f.controller.sync();
+  f.controller.setLocation({lat: -22.923, lon: -43.162});
+  f.controller.renderForecast({models: [
+    {model_id: 'wrf_rio', native_grib_id: 'coarse-run', hours: [{time_utc: time}]},
+    {model_id: 'wrf_333m', native_grib_id: 'fine-run', hours: [{time_utc: halfHour}]},
+  ]}, null);
+  f.controller.setForecastHour(time);
+  assert.ok(f.requests[0].signal.aborted);
+  const fromCard = f.requests.at(-1);
+  assert.equal(fromCard.params.get('time_utc'), time);
+  assert.equal(fromCard.params.get('model_id'), 'wrf_rio');
+  assert.equal(fromCard.params.get('run_id'), 'coarse-run');
+
+  f.elements.overviewWrfModel.value = 'wrf_333m';
+  f.elements.overviewWrfModel.events.change();
+  assert.ok(fromCard.signal.aborted);
+  await f.requests.at(-1).resolve(null, 404);
+  await new Promise(setImmediate);
+  assert.match(f.elements.overviewWrfStatus.textContent, /No archived WRF 333 m/);
+  assert.equal(f.elements.overviewWrfTime.disabled, false);
+  assert.ok(f.elements.overviewWrfTime.children.some(option => option.value === halfHour));
+
+  f.elements.overviewWrfTime.value = halfHour;
+  f.elements.overviewWrfTime.events.change();
+  const fine = f.requests.at(-1);
+  assert.equal(fine.params.get('time_utc'), halfHour);
+  assert.equal(fine.params.get('run_id'), 'fine-run');
+  fromCard.resolve({...grid, model_id: 'wrf_rio'});
+  fine.resolve(grid);
+  await new Promise(setImmediate);
+  assert.ok(f.mapLayers.has(f.observationGroup));
+  assert.ok([...f.mapLayers].find(layer => layer.options?.title === 'Forecast at pin'));
+  const layer = [...f.mapLayers].find(layer => layer.layers?.[0]?.url);
+  assert.equal(layer.layers[0].options.pane, 'overviewWrfShading');
+  assert.equal(layer.layers.length, 4, 'one translucent raster and three valid grid arrows');
+  assert.ok(layer.layers[1].options.icon.html.includes('rotate(90deg)'));
+  assert.equal(layer.layers[1].options.interactive, false);
+  assert.equal(f.panes.get('overviewWrfShading').style.zIndex, 390);
+  assert.equal(f.panes.get('overviewWrfArrows').style.zIndex, 420);
+  assert.equal(f.canvases[0].pixels[15], 0, 'missing south-east vector must stay transparent');
+  assert.match(f.elements.overviewWrfStatus.textContent, /WRF 333 m.*09:30.*Rio/);
+  assert.equal(f.elements.overviewWrfLegend.hidden, false);
+  assert.equal(f.elements.overviewWrfFit.disabled, false);
+  f.elements.overviewWrfFit.click();
+  assert.deepEqual(JSON.parse(JSON.stringify(f.map.lastFit.bounds)), [[-23, -43.25], [-22.8, -43]]);
+
+  f.controller.setForecastHour(time, true);
+  assert.equal(f.elements.overviewWrfTime.value, '');
+  assert.ok(!f.mapLayers.has(layer));
+  const pending = f.requests.at(-1);
+  f.elements.overviewWrfToggle.checked = false;
+  await f.elements.overviewWrfToggle.events.change();
+  assert.ok(pending.signal.aborted);
+  pending.resolve(grid);
+  await new Promise(setImmediate);
+  assert.ok(![...f.mapLayers].some(layer => layer.layers?.[0]?.url), 'late grid must stay hidden');
+  assert.equal(f.elements.overviewWrfLegend.hidden, true);
+  assert.equal(f.elements.overviewWrfFit.disabled, true);
+  assert.equal(f.elements.overviewWrfTime.disabled, true);
 });
 
 test('Rio observation cards keep individual reading times and availability', () => {

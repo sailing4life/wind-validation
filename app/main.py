@@ -20,7 +20,7 @@ from fastapi import BackgroundTasks, Body, FastAPI, File, Header, HTTPException,
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from .catalog import RIO_PUSH_MODEL_IDS, catalog_as_dict
+from .catalog import NATIVE_WRF_MODEL_IDS, RIO_PUSH_MODEL_IDS, WRF_1KM_ID, catalog_as_dict
 from .config import SETTINGS
 from .domain import ForecastValue
 from .forecast_broker import ForecastBroker
@@ -306,6 +306,30 @@ def _refresh_wrf_locations(bbox: dict[str, float]) -> None:
                 monitoring_service.refresh_location(location["id"])
     except Exception:
         logger.exception("Could not refresh followed locations after a WRF upload")
+
+
+@app.get("/api/wrf/wind-grid")
+def read_wrf_wind_grid(
+    lat: float = Query(..., ge=-90, le=90),
+    lon: float = Query(..., ge=-180, le=180),
+    model_id: str = Query(WRF_1KM_ID),
+    time_utc: datetime | None = Query(None),
+    run_id: str | None = Query(None, pattern=r"^[a-f0-9]{64}$"),
+) -> dict:
+    if model_id not in NATIVE_WRF_MODEL_IDS:
+        raise HTTPException(status_code=422, detail="Choose a native WRF model.")
+    from eccodes import CodesInternalError
+
+    from .wrf_wind_grid import wrf_wind_grid
+
+    try:
+        grid = wrf_wind_grid(WRF_GRIB_DIR, lat, lon, model_id, time_utc, run_id)
+    except (OSError, ValueError, CodesInternalError) as exc:
+        logger.exception("Could not decode an archived WRF wind grid for %s", model_id)
+        raise HTTPException(status_code=503, detail="The WRF wind grid is temporarily unavailable.") from exc
+    if grid is None:
+        raise HTTPException(status_code=404, detail="No archived WRF grid covers this location and time.")
+    return grid
 
 
 @app.get("/api/rio/observations")

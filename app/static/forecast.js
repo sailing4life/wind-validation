@@ -170,7 +170,7 @@ function renderOverviewForecast() {
     button.addEventListener('click', () => {
       overviewHour = hour.time_utc;
       for (const option of grid.children) option.setAttribute('aria-pressed', String(option === button));
-      globalThis.overviewMap?.setForecastHour(overviewHour);
+      globalThis.overviewMap?.setForecastHour(overviewHour, true);
     });
     grid.append(button);
   }
