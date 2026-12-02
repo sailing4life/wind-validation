@@ -173,3 +173,43 @@ def test_native_wrf_resolutions_keep_separate_forecast_and_analysis(archive_serv
         assert analysis["model_run_time_utc"] == analysis["model_run_time_utc_obs"] == init
     assert validation["winner_model_id"] is None
     store.save_forecasts.assert_not_called()
+
+
+def test_previous_cycle_ignores_duplicate_current_run_wrong_point_and_late_import(archive_service):
+    service, store, _ = archive_service
+    current = NOW - timedelta(hours=2)
+    previous = current - timedelta(hours=6)
+    valid = NOW + timedelta(minutes=30)
+    store.load_forecasts = Mock(return_value=[
+        point(current, valid, 55),
+        point(current - timedelta(hours=1), valid, 50, coords=(PIN[0] + .00008, PIN[1])),
+        point(current - timedelta(hours=2), valid, 40, received=NOW + timedelta(minutes=1)),
+        point(current - timedelta(hours=3), valid, 30, model_id="wrf_333m"),
+        point(previous - timedelta(hours=6), valid, 8),
+        point(previous, valid, 5),
+        point(previous, NOW - timedelta(minutes=30), 6),
+    ])
+    run, hours = service.previous_model_cycle("wrf_rio", *PIN, current, NOW, valid)
+    assert run == previous
+    assert [(hour["time_utc"], hour["ws_ms"]) for hour in hours] == [(valid, 5)]
+
+
+def test_previous_cycle_samples_native_archive_and_does_not_skip_nonoverlapping_cycle(archive_service, monkeypatch):
+    service, store, root = archive_service
+    current = NOW - timedelta(hours=2)
+    previous = current - timedelta(hours=3)
+    valid = NOW + timedelta(minutes=30)
+    store.load_forecasts = Mock(return_value=[point(previous - timedelta(hours=6), valid, 9)])
+    box = {"min_lat": -23.1, "max_lat": -22.7, "min_lon": -43.4, "max_lon": -43.0}
+    manifests = [{"run_id": key, "run_time_utc": cycle.isoformat(), "model_id": model,
+                  "fetched_at_utc": NOW.isoformat(), "coverage_bbox": box}
+                 for key, cycle, model in (("current", current, "wrf_rio"),
+                                            ("different-grid", current - timedelta(hours=1), "wrf_333m"),
+                                            ("previous", previous, "wrf_rio"))]
+    monkeypatch.setattr("app.wrf_archive.list_wrf_gribs", Mock(return_value=manifests))
+    sampler = Mock(side_effect=[[point(previous, valid, 5)], []])
+    monkeypatch.setattr("app.wrf_archive.sample_wrf_grib", sampler)
+    run, hours = service.previous_model_cycle("wrf_rio", *PIN, current, NOW, valid)
+    assert run == previous and hours[0]["ws_ms"] == 5
+    sampler.assert_called_once_with(root, "previous", [PIN], NOW, valid)
+    assert service.previous_model_cycle("wrf_rio", *PIN, current, NOW, valid) == (previous, [])

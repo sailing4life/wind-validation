@@ -1373,9 +1373,9 @@ function renderForecastChanges() {
     container.append(p); return;
   }
   const note = document.createElement('p'); note.className = 'fc-comparison-note';
-  note.textContent = `Compared with the forecast saved ${fcLocalTime(comparison.previous_computed_at_utc)}. Raw wind at matching future hours.`; container.append(note);
+  note.textContent = 'Raw wind at matching valid times. Source cycles where available; otherwise the last changed saved forecasts.'; container.append(note);
   const table = document.createElement('table'); table.className = 'fc-comparison-table';
-  table.innerHTML = '<thead><tr><th>Model</th><th>Mean wind change</th><th>Largest change</th><th>Direction</th><th>Hours</th></tr></thead>';
+  table.innerHTML = '<thead><tr><th>Model</th><th>Mean wind change</th><th>Largest change</th><th>Direction</th><th>Matched times</th></tr></thead>';
   const body = document.createElement('tbody');
   models.forEach(model => {
     const row = document.createElement('tr');

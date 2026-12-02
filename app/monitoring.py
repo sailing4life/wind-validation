@@ -6,7 +6,7 @@ import logging
 import threading
 from datetime import date, datetime, timedelta, timezone
 
-from .catalog import RETIRED_WRF_3KM_ID, select_candidate_models
+from .catalog import NATIVE_WRF_MODEL_IDS, RIO_COMPARISON_IMPORTS, RETIRED_WRF_3KM_ID, select_candidate_models
 
 logger = logging.getLogger("wind_validation.monitoring")
 UTC = timezone.utc
@@ -25,42 +25,89 @@ def monitoring_active(location: dict, now: datetime) -> bool:
     return (not start or date.fromisoformat(str(start)) <= today) and (not end or date.fromisoformat(str(end)) >= today)
 
 
-def compare_forecasts(previous: dict | None, current: dict, now: datetime) -> dict | None:
-    """Compare the same raw model and valid time, never blend/weight changes."""
-    if not previous or not previous.get("forecast"):
-        return None
-    old_models = {m["model_id"]: m for m in previous["forecast"].get("models", [])}
-    changes = []
-    meaningful = False
-    for model in current["forecast"].get("models", []):
-        prior = old_models.get(model["model_id"])
-        if not prior:
+def _compare_model(model: dict, previous_hours: list[dict], now: datetime) -> dict | None:
+    old_hours = {_time(h["time_utc"]): h for h in previous_hours}
+    hours = []
+    for hour in model.get("hours", []):
+        valid = _time(hour["time_utc"])
+        old = old_hours.get(valid)
+        if not old or valid < now or any(r.get(k) is None for r in (old, hour) for k in ("ws_ms", "wd_deg")):
             continue
-        old_hours = {_time(h["time_utc"]): h for h in prior.get("hours", [])}
-        hours = []
-        for hour in model.get("hours", []):
-            valid = _time(hour["time_utc"])
-            old = old_hours.get(valid)
-            if not old or valid < now or any(r.get(k) is None for r in (old, hour) for k in ("ws_ms", "wd_deg")):
+        hours.append({"time_utc": valid.isoformat(), "previous_ws_ms": old["ws_ms"],
+                      "current_ws_ms": hour["ws_ms"], "ws_change_ms": hour["ws_ms"] - old["ws_ms"],
+                      "previous_wd_deg": old["wd_deg"], "current_wd_deg": hour["wd_deg"],
+                      "wd_change_deg": (hour["wd_deg"] - old["wd_deg"] + 180) % 360 - 180})
+    if not hours:
+        return None
+    return {"model_id": model["model_id"], "overlap_hours": len(hours),
+            "mean_ws_change_ms": sum(h["ws_change_ms"] for h in hours) / len(hours),
+            "max_abs_ws_change_ms": max(abs(h["ws_change_ms"]) for h in hours),
+            "mean_wd_change_deg": sum(h["wd_change_deg"] for h in hours) / len(hours),
+            "hours": hours}
+
+
+# These imports always carry source cycles; a polling timestamp is never a substitute.
+_CYCLE_IMPORTS = NATIVE_WRF_MODEL_IDS | RIO_COMPARISON_IMPORTS
+
+
+def _comparison_models(forecast: dict) -> dict:
+    models = {m["model_id"]: m for m in forecast.get("models", []) if m.get("model_id")}
+    # FuXi's display series is the intact newest cycle, not the fallback
+    # series that may splice time steps from two different runs.
+    models.update({m["model_id"]: m for m in forecast.get("imported_comparisons", [])
+                   if m["model_id"] in RIO_COMPARISON_IMPORTS})
+    return models
+
+
+def _has_change(comparison: dict) -> bool:
+    return any(abs(h["ws_change_ms"]) >= 0.1 or abs(h["wd_change_deg"]) >= 1
+               for h in comparison.get("hours", []))
+
+
+def compare_forecasts(previous: dict | None, current: dict, now: datetime, *, previous_cycle_hours=None) -> dict | None:
+    """Compare raw wind by valid time, using source cycles whenever known."""
+    previous = previous or {}
+    old_models = _comparison_models(previous.get("forecast") or {})
+    old = previous.get("run_comparison") or {}
+    saved_models = {m["model_id"]: m for m in old.get("models", [])}
+    changes = []
+    for mid, model in _comparison_models(current["forecast"]).items():
+        run = model.get("run_time_utc")
+        hours = model.get("hours", [])
+        # An operational fallback may have a mixed series. Don't treat its
+        # poll as a new run or compare a splice of several initializations.
+        has_provenance = run or any(h.get("run_time_utc") for h in hours)
+        if mid in _CYCLE_IMPORTS or has_provenance:
+            if not (run and hours and previous_cycle_hours):
                 continue
-            delta = hour["ws_ms"] - old["ws_ms"]
-            direction_delta = (hour["wd_deg"] - old["wd_deg"] + 180) % 360 - 180
-            meaningful |= abs(delta) >= 0.1 or abs(direction_delta) >= 1
-            hours.append({"time_utc": valid.isoformat(), "previous_ws_ms": old["ws_ms"],
-                          "current_ws_ms": hour["ws_ms"], "ws_change_ms": delta,
-                          "previous_wd_deg": old["wd_deg"], "current_wd_deg": hour["wd_deg"],
-                          "wd_change_deg": direction_delta})
-        if hours:
-            changes.append({"model_id": model["model_id"], "overlap_hours": len(hours),
-                            "mean_ws_change_ms": sum(h["ws_change_ms"] for h in hours) / len(hours),
-                            "max_abs_ws_change_ms": max(abs(h["ws_change_ms"]) for h in hours),
-                            "mean_wd_change_deg": sum(h["wd_change_deg"] for h in hours) / len(hours),
-                            "hours": hours})
-    if not meaningful:
-        # Keep the most recent meaningful change across identical polling cycles.
-        return previous.get("run_comparison")
-    return {"kind": "forecast_snapshots", "previous_computed_at_utc": previous["computed_at_utc"],
-            "current_computed_at_utc": current["computed_at_utc"], "models": changes}
+            current_run = _time(run)
+            if current_run > now:
+                continue
+            previous_run, prior_hours = previous_cycle_hours(mid, current_run, now, max(_time(h["time_utc"]) for h in hours))
+            if previous_run is not None and previous_run < current_run:
+                change = _compare_model(model, prior_hours, now)
+                if change:
+                    changes.append({**change, "previous_run_time_utc": previous_run.isoformat(),
+                                    "current_run_time_utc": current_run.isoformat()})
+            continue
+        prior = old_models.get(mid)
+        change = _compare_model(model, prior.get("hours", []), now) if prior and not (
+            prior.get("run_time_utc") or any(h.get("run_time_utc") for h in prior.get("hours", []))
+        ) else None
+        if change and _has_change(change):
+            changes.append({**change, "previous_computed_at_utc": previous["computed_at_utc"],
+                            "current_computed_at_utc": current["computed_at_utc"]})
+        elif (saved := saved_models.get(mid)) and _has_change(saved) and not saved.get("current_run_time_utc"):
+            # Each model retains its own last actual change, so another
+            # model's update cannot reset its pair to identical snapshots.
+            old_time = saved.get("previous_computed_at_utc", old.get("previous_computed_at_utc"))
+            new_time = saved.get("current_computed_at_utc", old.get("current_computed_at_utc"))
+            if old_time and new_time:
+                changes.append({**saved, "previous_computed_at_utc": old_time, "current_computed_at_utc": new_time})
+    if not changes:
+        return None
+    kind = "forecast_snapshots" if any(m.get("current_computed_at_utc") for m in changes) else "model_runs"
+    return {"kind": kind, "models": changes}
 
 
 def _strip_retired_wrf(snapshot: dict) -> None:
@@ -106,6 +153,22 @@ class LocationMonitoringService:
             "computed_at_utc": None, "validation": None, "forecast": None, "run_comparison": None,
         }
         _strip_retired_wrf(result)
+        comparison = result.get("run_comparison")
+        if comparison and "models" in comparison:
+            # Older deployments reported unchanged models and compared imports
+            # by polling time. Do not serve those stale comparisons.
+            models = _comparison_models(result.get("forecast") or {})
+            kept = []
+            for row in comparison["models"]:
+                if row.get("previous_run_time_utc") and row.get("current_run_time_utc"):
+                    kept.append(row)
+                    continue
+                model = models.get(row["model_id"], {})
+                if row["model_id"] not in _CYCLE_IMPORTS and not model.get("run_time_utc") and _has_change(row):
+                    kept.append(row)
+            comparison["models"] = kept
+            if not comparison["models"]:
+                result["run_comparison"] = None
         result["location"] = location
         if location_id in self._errors:
             result["last_error"] = self._errors[location_id]
@@ -200,7 +263,12 @@ class LocationMonitoringService:
         result = {"location": location, "status": "ready", "computed_at_utc": datetime.now(UTC).isoformat(),
                   "validation": validation, "forecast": forecast, "run_comparison": None}
         previous = self.store.read_location_snapshot(location["id"])
-        result["run_comparison"] = compare_forecasts(previous, result, now)
+        result["run_comparison"] = compare_forecasts(
+            previous, result, now,
+            previous_cycle_hours=lambda model, run, start, end: self.validation_service.previous_model_cycle(
+                model, lat, lon, run, start, end,
+            ),
+        )
         # Normalize all datetimes once, so in-memory tests and JSONB agree.
         result = json.loads(json.dumps(result, default=lambda value: value.isoformat()))
         self.store.save_location_snapshot(location["id"], result)

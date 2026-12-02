@@ -182,8 +182,12 @@ function openForecastChange(modelId) {
   const model = comparison?.models?.find(item => item.model_id === modelId);
   if (!model) return;
   forecastDetailStation = null;
+  const modelRuns = model.previous_run_time_utc && model.current_run_time_utc;
+  const previous = modelRuns ? model.previous_run_time_utc : (model.previous_computed_at_utc || comparison.previous_computed_at_utc);
+  const current = modelRuns ? model.current_run_time_utc : (model.current_computed_at_utc || comparison.current_computed_at_utc);
+  const basis = modelRuns ? 'Model initialization times' : 'Saved forecast times; model cycles unavailable';
   openForecastDetail(modelId, 'Forecast change',
-    `Previous: ${fcLocalTime(comparison.previous_computed_at_utc)} · Latest: ${fcLocalTime(comparison.current_computed_at_utc)}. Same model, matching forecast hours.`);
+    `Previous: ${fcLocalTime(previous)} · Latest: ${fcLocalTime(current)}. ${basis}; matching valid times.`);
   document.getElementById('fcDetailModelLabel').hidden = true;
   const traces = direction => [
     forecastDetailTrace(model.hours, direction ? 'previous_wd_deg' : 'previous_ws_ms', 'Previous', '#64748b', direction, 'dash'),

@@ -227,3 +227,39 @@ test('map time uses the nearest native forecast time and commits only on selecti
   assert.equal(ctx.overviewHour, half);
   assert.equal(values.overviewPinWind.value, '9.7 kt · 120°');
 });
+
+
+test('Forecast Change shows real WRF initialization times rather than the polling timestamps', () => {
+  const calls = [];
+  const ctx = vm.createContext({
+    _forecastComparison: {
+      previous_computed_at_utc: '17:20',
+      current_computed_at_utc: '17:30',
+      models: [{model_id: 'wrf_rio', previous_run_time_utc: '03:00', current_run_time_utc: '09:00', hours: []}],
+    },
+    forecastDetailStation: null, document: {getElementById: () => ({})},
+    fcLocalTime: time => time, openForecastDetail: (...args) => calls.push(args),
+    forecastDetailTrace: () => ({}), plotForecastDetail: () => {},
+  });
+  vm.runInContext(sourceFunction('forecast_workspace.js', 'openForecastChange'), ctx);
+  ctx.openForecastChange('wrf_rio');
+  assert.match(calls[0][2], /Previous: 03:00 · Latest: 09:00. Model initialization times/);
+  assert.doesNotMatch(calls[0][2], /17:(20|30)/);
+});
+
+test('Forecast Change labels unknown cycles as saved forecasts with model-specific times', () => {
+  const calls = [];
+  const ctx = vm.createContext({
+    _forecastComparison: {
+      previous_computed_at_utc: '17:20',
+      current_computed_at_utc: '17:30',
+      models: [{model_id: 'gfs_global', previous_computed_at_utc: '16:00', current_computed_at_utc: '16:10', hours: []}],
+    },
+    forecastDetailStation: null, document: {getElementById: () => ({})},
+    fcLocalTime: time => time, openForecastDetail: (...args) => calls.push(args),
+    forecastDetailTrace: () => ({}), plotForecastDetail: () => {},
+  });
+  vm.runInContext(sourceFunction('forecast_workspace.js', 'openForecastChange'), ctx);
+  ctx.openForecastChange('gfs_global');
+  assert.match(calls[0][2], /Previous: 16:00 · Latest: 16:10. Saved forecast times; model cycles unavailable/);
+});

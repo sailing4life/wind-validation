@@ -975,6 +975,50 @@ class ValidationService:
                 return available, run_id
         return [], None
 
+    def previous_model_cycle(
+        self, model_id: str, lat: float, lon: float, current_run: datetime, start: datetime, end: datetime,
+    ) -> tuple[datetime | None, list[dict]]:
+        """Find the preceding available source cycle for this model and point."""
+        if start > end:
+            return None, []
+        archived = self.store.load_forecasts(
+            [model_id], current_run - timedelta(days=7), end, lat, lon, radius_km=0.02,
+        ) if self.store else []
+        point_rows = [
+            row for row in archived if row.model_id == model_id
+            and abs(row.lat - lat) < 1e-6 and abs(row.lon - lon) < 1e-6
+            and _source_run_time(row) is not None and row.run_time_utc < current_run
+            and (row.fetched_at_utc is None or row.fetched_at_utc <= start)
+        ]
+        database_run = max((row.run_time_utc for row in point_rows), default=None)
+        root = self.wrf_archive_root if model_id in NATIVE_WRF_MODEL_IDS else None
+        manifest = None
+        manifest_run = None
+        if root is not None:
+            try:
+                from .wrf_archive import list_wrf_gribs, sample_wrf_grib
+
+                for item in list_wrf_gribs(root):
+                    if item.get("model_id") != model_id or not in_bbox(lat, lon, item["coverage_bbox"]):
+                        continue
+                    cycle = datetime.fromisoformat(item["run_time_utc"])
+                    if cycle < current_run and datetime.fromisoformat(item["fetched_at_utc"]) <= start:
+                        manifest, manifest_run = item, cycle
+                        break
+            except Exception:
+                logger.warning("Could not read the previous WRF cycle manifest", exc_info=True)
+        previous_run = max((r for r in (manifest_run, database_run) if r is not None), default=None)
+        if previous_run is None:
+            return None, []
+        rows = [r for r in point_rows if r.run_time_utc == previous_run and start <= r.valid_time_utc <= end]
+        if not rows and manifest and manifest_run == previous_run:
+            try:
+                rows = sample_wrf_grib(root, manifest["run_id"], [(lat, lon)], start, end)
+            except Exception:
+                logger.warning("Could not sample previous WRF cycle %s", previous_run, exc_info=True)
+        rows = [r for r in rows if r.model_id == model_id and _source_run_time(r) == previous_run]
+        return previous_run, [self._raw_forecast_hour(r) for r in _freshest_archived_hours(rows, lat, lon)]
+
     @staticmethod
     def _raw_forecast_hour(fv: ForecastValue) -> dict:
         ws, wd = uv_to_speed_dir(fv.u10, fv.v10)
