@@ -13,6 +13,8 @@ function setup(fetchRadar, fetchSatellite = async () => satelliteResponse()) {
   let urlIndex = 0;
   let timeChanged;
   let zone = 'Rio · UTC−03:00';
+  let radarView = 'clear';
+  let radarViewChanged;
   class Element {
     constructor(tag) {
       this.tag = tag;
@@ -34,6 +36,14 @@ function setup(fetchRadar, fetchSatellite = async () => satelliteResponse()) {
 
   const panel = new Element('section');
   panel.id = 'overviewImagery';
+  const radarControls = new Element('div');
+  radarControls.id = 'overviewRadarControls';
+  const radarToggle = new Element('input');
+  radarToggle.id = 'overviewRadarToggle';
+  const radarStatus = new Element('p');
+  radarStatus.id = 'overviewRadarStatus';
+  radarControls.append(radarToggle);
+  radarControls.append(radarStatus);
   const context = vm.createContext({
     document: {
       getElementById: id => byId[id],
@@ -54,7 +64,13 @@ function setup(fetchRadar, fetchSatellite = async () => satelliteResponse()) {
       createObjectURL: () => `blob:test-${++urlIndex}`,
       revokeObjectURL: url => revokedUrls.push(url),
     },
-    overviewMap: {setRadar: frame => radarLayers.push(frame)},
+    overviewMap: {
+      setRadar(frame, onViewChange) {
+        radarLayers.push(frame);
+        radarViewChanged = onViewChange;
+      },
+      radarEchoState: () => radarView,
+    },
     appTime: {
       isRio: location => location?.name === 'SSL Rio',
       format: () => zone === 'UTC' ? '29 Nov, 14:05' : '29 Nov, 11:05',
@@ -67,6 +83,7 @@ function setup(fetchRadar, fetchSatellite = async () => satelliteResponse()) {
   return {
     context, panel, byId, images, radarLayers, satelliteRequests, revokedUrls,
     switchZone: next => { zone = next; timeChanged(); },
+    changeRadarView: next => { radarView = next; radarViewChanged(); },
   };
 }
 
@@ -79,12 +96,14 @@ const satelliteResponse = (time = null) => ({
 const nextTurn = () => new Promise(resolve => setImmediate(resolve));
 
 test('Rio loads the satellite independently and mounts the radar layer when enabled', async () => {
-  const {context, panel, byId, images, radarLayers, satelliteRequests} = setup(async () => response(file));
+  const {context, panel, byId, images, radarLayers, satelliteRequests, changeRadarView} = setup(async () => response(file));
   context.renderOverviewImagery({name: 'Scheveningen'});
   assert.equal(panel.hidden, true);
+  assert.equal(byId.overviewRadarControls.hidden, true);
   assert.equal(images.length, 0);
   context.renderOverviewImagery({name: 'SSL Rio'});
   assert.equal(panel.hidden, false);
+  assert.equal(byId.overviewRadarControls.hidden, false);
   await nextTurn();
   assert.match(satelliteRequests[0], /^\/api\/overview\/satellite\?view=rio&/);
   const image = images.at(-1);
@@ -96,7 +115,9 @@ test('Rio loads the satellite independently and mounts the radar layer when enab
   toggle.dispatch('change');
   await nextTurn();
   assert.deepEqual(radarLayers, [file]);
-  assert.match(byId.overviewRadarStatus.textContent, /Mendanha.*11:05.*Rio/);
+  assert.match(byId.overviewRadarStatus.textContent, /Mendanha.*11:05.*Rio.*No radar echoes in this view/);
+  changeRadarView('echoes');
+  assert.match(byId.overviewRadarStatus.textContent, / · Radar echoes in this view$/);
   context.renderOverviewImagery({name: 'Scheveningen'});
   assert.equal(radarLayers.at(-1), null);
   assert.equal(toggle.checked, false);

@@ -47,7 +47,14 @@
     if (radarState) {
       radarStatus.textContent = radarState;
     } else if (radarFrame) {
-      radarStatus.textContent = `Mendanha · ${appTime.format(radarFrame.time_utc)} (${appTime.label()})`;
+      const view = globalThis.overviewMap?.radarEchoState?.();
+      const detail = {
+        clear: 'No radar echoes in this view',
+        echoes: 'Radar echoes in this view',
+        outside: 'Outside the radar image',
+      }[view];
+      const observed = `Mendanha · ${appTime.format(radarFrame.time_utc)} (${appTime.label()})`;
+      radarStatus.textContent = detail ? `${observed} · ${detail}` : observed;
     }
   }
 
@@ -109,12 +116,8 @@
     add(satelliteView, 'option', 'Rio coast').value = 'rio';
     add(satelliteView, 'option', 'Southern South America').value = 'regional';
     satelliteView.value = 'rio';
-    const toggleLabel = add(controls, 'label', '', 'overview-radar-switch');
-    radarToggle = add(toggleLabel, 'input');
-    radarToggle.id = 'overviewRadarToggle';
-    radarToggle.type = 'checkbox';
-    radarToggle.setAttribute('aria-describedby', 'overviewRadarStatus');
-    add(toggleLabel, 'span', 'Radar on map');
+    radarToggle = document.getElementById('overviewRadarToggle');
+    radarStatus = document.getElementById('overviewRadarStatus');
 
     satelliteDialog = add(panel, 'dialog', '', 'overview-satellite-dialog');
     satelliteDialog.id = 'overviewSatelliteDialog';
@@ -141,10 +144,6 @@
     sourceLink(links, SATELLITE_SOURCE, 'CIRA / NOAA GOES‑19');
     sourceLink(links, SATELLITE_LOOP, 'Satellite loop ↗');
     sourceLink(links, RADAR_SOURCE, 'COR Rio radar ↗');
-    radarStatus = add(panel, 'p', '', 'overview-radar-status');
-    radarStatus.id = 'overviewRadarStatus';
-    radarStatus.setAttribute('role', 'status');
-    radarStatus.hidden = true;
 
     satelliteView.addEventListener('change', () => {
       satelliteRevision++;
@@ -249,7 +248,7 @@
         radarFrame = null;
         radarState = `Mendanha frame from ${appTime.format(frame.time_utc)} (${appTime.label()}) is stale.`;
       } else {
-        const attached = await globalThis.overviewMap?.setRadar(frame);
+        const attached = await globalThis.overviewMap?.setRadar(frame, renderRadarStatus);
         if (revision !== radarRevision) return;
         if (attached === false) throw new Error('Radar image unavailable');
         radarFrame = frame;
@@ -275,6 +274,7 @@
     const element = document.getElementById('overviewImagery');
     if (!element) return;
     element.hidden = !appTime.isRio(location);
+    document.getElementById('overviewRadarControls').hidden = element.hidden;
     if (element.hidden) {
       if (satelliteDialog?.open) satelliteDialog.close();
       if (radarToggle?.checked) {

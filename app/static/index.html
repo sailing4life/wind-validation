@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Wind Validation</title>
   <link rel="stylesheet" href="/static/styles.css?v=51" />
-  <link rel="stylesheet" href="/static/overview_imagery.css?v=3" />
+  <link rel="stylesheet" href="/static/overview_imagery.css?v=4" />
   <link rel="stylesheet" href="/static/overview_observations.css?v=2" />
   <link rel="stylesheet" href="/static/workspace.css?v=4" />
   <link rel="stylesheet" href="/static/briefing_workspace.css?v=3" />
@@ -280,6 +280,10 @@
                 <small id="overviewMapFrameTime" hidden></small>
               </div>
               <div class="map-footer">
+                <div id="overviewRadarControls" class="overview-radar-controls" hidden>
+                  <label class="overview-radar-switch"><input id="overviewRadarToggle" type="checkbox" aria-describedby="overviewRadarStatus"> Radar on map</label>
+                  <p id="overviewRadarStatus" class="overview-radar-status" role="status" hidden></p>
+                </div>
                 <details id="overviewWrfControls" class="overview-wrf-controls" hidden>
                   <summary>Map layers</summary>
                   <div class="overview-wrf-toolbar">
@@ -719,9 +723,9 @@
   <script src="https://cdn.plot.ly/plotly-2.35.0.min.js"></script>
   <script src="/static/timezone.js?v=4"></script>
   <script src="/static/rio.js?v=2"></script>
-  <script src="/static/overview_imagery.js?v=3"></script>
+  <script src="/static/overview_imagery.js?v=4"></script>
   <script src="/static/app.js?v=55"></script>
-  <script src="/static/overview_map.js?v=7"></script>
+  <script src="/static/overview_map.js?v=8"></script>
   <script src="/static/forecast.js?v=61"></script>
   <script src="/static/weather.js?v=32"></script>
   <script src="/static/briefing.js?v=52"></script>
