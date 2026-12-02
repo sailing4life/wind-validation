@@ -185,7 +185,8 @@ function openForecastChange(modelId) {
   const modelRuns = model.previous_run_time_utc && model.current_run_time_utc;
   const previous = modelRuns ? model.previous_run_time_utc : (model.previous_computed_at_utc || comparison.previous_computed_at_utc);
   const current = modelRuns ? model.current_run_time_utc : (model.current_computed_at_utc || comparison.current_computed_at_utc);
-  const basis = modelRuns ? 'Model initialization times' : 'Saved forecast times; model cycles unavailable';
+  const basis = model.cycle_source === 'open_meteo_single_runs' ? 'Model initialization times (Open-Meteo Single Runs)'
+    : modelRuns ? 'Model initialization times' : 'Saved forecast times; model cycles unavailable';
   openForecastDetail(modelId, 'Forecast change',
     `Previous: ${fcLocalTime(previous)} · Latest: ${fcLocalTime(current)}. ${basis}; matching valid times.`);
   document.getElementById('fcDetailModelLabel').hidden = true;

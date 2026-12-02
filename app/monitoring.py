@@ -7,6 +7,7 @@ import threading
 from datetime import date, datetime, timedelta, timezone
 
 from .catalog import NATIVE_WRF_MODEL_IDS, RIO_COMPARISON_IMPORTS, RETIRED_WRF_3KM_ID, select_candidate_models
+from .geo import is_rio_bay
 
 logger = logging.getLogger("wind_validation.monitoring")
 UTC = timezone.utc
@@ -64,14 +65,22 @@ def _has_change(comparison: dict) -> bool:
                for h in comparison.get("hours", []))
 
 
-def compare_forecasts(previous: dict | None, current: dict, now: datetime, *, previous_cycle_hours=None) -> dict | None:
+def compare_forecasts(previous: dict | None, current: dict, now: datetime, *, previous_cycle_hours=None, exact_pairs=None) -> dict | None:
     """Compare raw wind by valid time, using source cycles whenever known."""
     previous = previous or {}
     old_models = _comparison_models(previous.get("forecast") or {})
     old = previous.get("run_comparison") or {}
     saved_models = {m["model_id"]: m for m in old.get("models", [])}
     changes = []
+    exact_pairs = exact_pairs or {}
     for mid, model in _comparison_models(current["forecast"]).items():
+        if mid in exact_pairs:
+            (previous_run, old_hours), (current_run, current_hours) = exact_pairs[mid]
+            change = _compare_model({"model_id": mid, "hours": current_hours}, old_hours, now)
+            if change and previous_run < current_run <= now:
+                changes.append({**change, "previous_run_time_utc": previous_run.isoformat(),
+                                "current_run_time_utc": current_run.isoformat(), "cycle_source": "open_meteo_single_runs"})
+            continue
         run = model.get("run_time_utc")
         hours = model.get("hours", [])
         # An operational fallback may have a mixed series. Don't treat its
@@ -132,7 +141,7 @@ def _strip_retired_wrf(snapshot: dict) -> None:
 class LocationMonitoringService:
     def __init__(
         self, repo, forecast_broker, observation_broker, validation_service, store, *,
-        analysis_hours: int | None = None,
+        analysis_hours: int | None = None, single_runs=None,
     ) -> None:
         self.repo = repo
         self.forecast_broker = forecast_broker
@@ -140,6 +149,7 @@ class LocationMonitoringService:
         self.validation_service = validation_service
         self.store = store
         self.analysis_hours = analysis_hours
+        self.single_runs = single_runs
         self._lock = threading.Lock()
         self._errors: dict[int, str] = {}
 
@@ -263,8 +273,11 @@ class LocationMonitoringService:
         result = {"location": location, "status": "ready", "computed_at_utc": datetime.now(UTC).isoformat(),
                   "validation": validation, "forecast": forecast, "run_comparison": None}
         previous = self.store.read_location_snapshot(location["id"])
+        exact_pairs = self.single_runs.pairs(
+            _comparison_models(forecast), lat, lon, now, end,
+        ) if self.single_runs is not None and is_rio_bay(lat, lon) else {}
         result["run_comparison"] = compare_forecasts(
-            previous, result, now,
+            previous, result, now, exact_pairs=exact_pairs,
             previous_cycle_hours=lambda model, run, start, end: self.validation_service.previous_model_cycle(
                 model, lat, lon, run, start, end,
             ),

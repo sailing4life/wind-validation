@@ -198,3 +198,19 @@ def test_fuxi_uses_intact_imported_model_run_and_does_not_splice_cycles():
     assert change["current_run_time_utc"] == run.isoformat()
     get_previous.assert_called_once_with("fuxicfd_rio", run, now, datetime(2026, 1, 1, 15, tzinfo=UTC))
     assert compare_forecasts(None, current, now, previous_cycle_hours=lambda *_: (previous, [])) is None
+
+
+def test_exact_api_pair_overrides_unlabelled_global_snapshot():
+    now = datetime(2026, 1, 1, 13, tzinfo=UTC)
+    latest = envelope(ws=15, computed=now.isoformat())
+    sample = latest["forecast"]["models"][0]["hours"][0]
+    latest["forecast"]["models"][0]["model_id"] = "ecmwf_global"
+    a, b = [datetime(2026, 1, 1, h, tzinfo=UTC) for h in (6, 12)]
+    result = compare_forecasts(None, latest, now, exact_pairs={
+        "ecmwf_global": ((a, [dict(sample, ws_ms=3)]), (b, [dict(sample, ws_ms=4)])),
+    })
+    item, = result["models"]
+    assert item["cycle_source"] == "open_meteo_single_runs"
+    assert item["hours"][0]["current_ws_ms"] == 4  # Not the unrelated live stitched value.
+    assert item["previous_run_time_utc"] == a.isoformat()
+    assert item["current_run_time_utc"] == b.isoformat()

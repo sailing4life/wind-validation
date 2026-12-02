@@ -30,6 +30,7 @@ from .location_fingerprint import LocationFingerprintService
 from .monitoring import LocationMonitoringService, monitoring_active
 from .observation_broker import ObservationBroker
 from .openmeteo_client import async_get_openmeteo, openmeteo_client
+from .openmeteo_runs import OpenMeteoSingleRuns
 from .repositories import InMemoryRepository
 from .storage import PostgresStore
 from .schemas import (
@@ -80,6 +81,7 @@ validation_service = ValidationService(
 )
 monitoring_service = LocationMonitoringService(
     repo, forecast_broker, broker, validation_service, store, analysis_hours=DEFAULT_ANALYSIS_HISTORY_HOURS,
+    single_runs=OpenMeteoSingleRuns(SETTINGS),
 )
 ingestion_service.monitoring_service = monitoring_service
 
