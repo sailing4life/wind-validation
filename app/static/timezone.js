@@ -114,7 +114,7 @@ const appTime = (() => {
     const shapes = showRace ? [...(layout.shapes || []), {
       type: 'rect', xref: 'x', yref: 'paper',
       x0: Math.max(start, Math.min(...dates)), x1: Math.min(end, Math.max(...dates)),
-      y0: 0, y1: 1, line: {width: 0}, fillcolor: 'rgba(8,145,178,0.10)', layer: 'below',
+      y0: 0, y1: 1, line: {width: 0}, fillcolor: 'rgba(192,168,113,0.21)', layer: 'below',
     }] : layout.shapes;
     const xaxis = {
       ...axis, type: 'date',

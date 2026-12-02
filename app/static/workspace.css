@@ -1,0 +1,253 @@
+/* Shared workspaces. Briefing's document and print rules live in styles.css. */
+@media screen {
+  :root {
+    --bg: #f7f8fa;
+    --ink: #132337;
+    --ink-muted: #59697a;
+    --accent: #2057a2;
+    --line: #dce3e9;
+    --workspace-width: min(calc(100% - 88px), 1280px);
+  }
+
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
+  body > header { padding: 0; z-index: 20; }
+  .header-row {
+    width: var(--workspace-width);
+    min-height: 56px;
+    margin-inline: auto;
+    gap: 29px;
+    flex-wrap: nowrap;
+  }
+  .header-row h1 {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    white-space: nowrap;
+    font-size: 15px;
+    font-weight: 720;
+  }
+  .header-row h1 svg { color: var(--accent); flex: none; }
+  .main-tab-nav {
+    position: static;
+    align-self: stretch;
+    border: 0;
+    padding: 0;
+    gap: 22px;
+  }
+  .main-tab-nav .tab { min-height: 0; padding: 0 1px; color: var(--ink-muted); }
+  .main-tab-nav .tab span { font-size: 14px; }
+  .workspace-header-controls {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    min-width: 0;
+    gap: 8px;
+    margin-left: auto;
+  }
+  .workspace-header-controls > button, .rio-time-display select {
+    min-height: 32px;
+    padding: 5px 9px;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .rio-time-display select { width: auto; }
+  .workspace-header-controls #sidebarToggle {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 17ch;
+  }
+  .workspace-header-controls .race-window-button {
+    background: #f6f3eb;
+    border-color: #ded8cb;
+    color: #594b35;
+    font-variant-numeric: tabular-nums;
+  }
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .app-sidebar {
+    position: fixed;
+    inset: 0 auto 0 0;
+    width: min(320px, 88vw);
+    z-index: 200;
+    transform: translateX(-100%);
+    transition: transform .18s ease;
+    border-right: 1px solid var(--line);
+    background: var(--panel);
+    padding: 20px;
+  }
+  .app-sidebar.open { transform: none; box-shadow: 4px 0 22px #192a4033; }
+  .app-main { background: var(--bg); scrollbar-gutter: stable; }
+  #tab-forecast .fc-page, #tab-validation .val-page, #tab-briefing .bf-page {
+    max-width: none;
+    width: var(--workspace-width);
+    margin-inline: auto;
+    padding: 24px 0 32px;
+  }
+  #tab-forecast .fc-page { background: transparent; }
+  #rioRaceDialog { width: min(540px, calc(100vw - 28px)); }
+  #rioRaceDialog .rio-controls { margin: 0; padding: 0; border: 0; background: transparent; }
+  #rioRaceDialog .rio-controls-heading h2 { font-size: 20px; font-weight: 720; }
+  #rioRaceDialog .workspace-link { margin-top: 12px; }
+  #rioRaceDialog label { font-size: 12px; }
+  #rioRaceDialog .rio-time-controls { margin-top: 16px; }
+  .fc-location-heading { padding: 0; border: 0; }
+  .fc-location-heading h2,
+  .workspace-heading h2 {
+    color: var(--ink);
+    font-size: clamp(29px, 3.5vw, 46px);
+    line-height: 1.06;
+    font-weight: 720;
+    letter-spacing: -.05em;
+  }
+  .fc-freshness { max-width: 435px; font-size: 12px; }
+  .fc-page .fc-controls { padding: 9px 0 0; gap: 8px 13px; border: 0; }
+  .fc-controls > .workspace-link { margin-left: auto; }
+  .fc-controls .fc-status:empty { display: none; }
+  .fc-controls .fc-status { margin: 0; }
+  .overview-map-grid {
+    --overview-map-height: clamp(245px, 32vh, 344px);
+    align-items: start;
+    padding-top: 17px;
+  }
+  .overview-map-grid:has(#overviewImagery:not([hidden])) {
+    grid-template-columns: minmax(0, 1.74fr) minmax(0, 1fr);
+  }
+  .overview-map-panel, #overviewImagery { display: grid; min-width: 0; align-content: start; }
+  .overview-map-host #map, .overview-satellite-frame { border-radius: 8px; }
+  .overview-map-panel .fc-section-heading,
+  .overview-imagery-header { min-height: 43px; margin-bottom: 8px; }
+  .overview-imagery-header { padding: 0; border: 0; background: transparent; }
+  .overview-map-panel .fc-section-heading h2, .overview-imagery-header h2 { font-size: 17px; }
+  .overview-map-panel .fc-section-heading > span { color: var(--ink-muted); }
+  .overview-wrf-controls { grid-row: 3; margin-top: 9px; }
+  .overview-wrf-controls .fc-status { min-height: auto; }
+  .overview-satellite-frame {
+    height: var(--overview-map-height);
+    aspect-ratio: auto;
+    min-height: 0;
+    background: #eaf0f5;
+    border: 1px solid var(--line);
+  }
+  .overview-satellite-frame img { position: absolute; inset: 0; }
+  .overview-imagery-links { margin-top: 9px; }
+  .map-time-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 7px 0;
+    color: var(--ink-muted);
+    font-size: 12px;
+  }
+  .map-time-toolbar label {
+    display: inline-flex;
+    flex-direction: row;
+    gap: 5px;
+    white-space: nowrap;
+  }
+  .map-time-toolbar output { color: var(--ink); font-weight: 650; }
+  .map-time-toolbar input[type="range"] {
+    flex: 1;
+    min-width: 45px;
+    width: auto;
+    height: 25px;
+    padding: 0;
+    border: 0;
+    accent-color: var(--accent);
+  }
+  .map-time-toolbar button { min-height: 29px; }
+  .map-time-toolbar .overview-pin-wind { flex: 0 0 auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .forecast-view-heading h2 {
+    font-size: clamp(22px, 2.8vw, 32px);
+    letter-spacing: -.04em;
+    font-weight: 720;
+  }
+  .fc-view-switcher { align-items: center; padding-bottom: 7px; gap: 8px 12px; }
+  .fc-view-switcher .fc-view-nav, .fc-view-links { display: flex; flex-wrap: wrap; gap: 3px; align-items: center; }
+  .fc-view-nav button, .fc-view-links button {
+    border: 0;
+    border-radius: 5px;
+    min-height: 30px;
+    padding: 5px 10px;
+    color: var(--ink-muted);
+    background: transparent;
+    font-size: 12px;
+  }
+  .fc-view-nav button[aria-pressed="true"], .fc-view-links button[aria-pressed="true"],
+  .forecast-view-heading button[aria-pressed="true"] { background: #e6effc; color: #174987; }
+  .fc-view-nav button:hover, .fc-view-links button:hover { color: var(--accent); background: #edf2f7; }
+  .fc-chart-toolbar { padding: 8px 0 3px; }
+  .fc-chart-toolbar p { max-width: none; }
+  .fc-page #fcBestPanel { padding: 6px 0 0; background: transparent; }
+  #fcBestTitle { padding-top: 4px; color: var(--ink-muted); }
+  #fcBestChart { margin-top: 3px; }
+  #fcChartsEmpty { max-width: none; padding: 17px 0 8px; color: var(--ink-muted); }
+  .overview-observations { margin-top: 12px; }
+  .overview-observations .fc-now-stations { margin-inline: 0; }
+  .overview-footer { border-top: 1px solid var(--line); padding-top: 5px; }
+  #fcDetailAnalysis { margin-top: 6px; }
+
+  #tab-validation .val-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .val-page .workspace-heading { margin: 0; padding-bottom: 14px; }
+  .val-page .workspace-heading > div > p { margin-top: 6px; color: var(--ink-muted); }
+  .val-page .window-info { max-width: none; font-family: inherit; }
+  .val-page .analysis-settings { border-top: 0; padding: 0 0 4px; }
+  .analysis-settings > summary { color: var(--ink-muted); margin-bottom: 5px; }
+  .val-page .analysis-settings label { display: inline-flex; flex-direction: row; align-items: center; gap: 6px; margin: 5px 9px 0 0; }
+  .val-page .analysis-settings input { width: 76px; }
+  .val-page .analysis-settings #run { width: auto; margin-top: 5px; }
+  .val-page .analysis-settings .meta-block { margin: 3px 0 0; }
+  .val-page > .panel { padding: 15px; border: 1px solid var(--line); border-radius: 8px; }
+  .val-page .chart-header { flex-wrap: wrap; gap: 7px 12px; }
+  .val-page .chart-header h2 { font-size: 16px; }
+  .validation-ranking { margin-top: 16px; }
+
+  /* Briefing uses the existing controls and report markup across viewports. */
+  #tab-briefing .workspace-heading { border-bottom-color: var(--line); padding-bottom: 15px; }
+  #tab-briefing .workspace-heading .fc-eyebrow { color: var(--ink-muted); }
+  #tab-briefing .bf-section { padding-inline: 0; background: transparent; }
+  #tab-briefing #bfContent {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: clamp(14px, 2.6vw, 29px);
+  }
+  #tab-briefing .bf-title-input, #tab-briefing .bf-subtitle-input { background: transparent; }
+  #tab-briefing .bf-title-input { font-size: clamp(20px, 3vw, 31px); letter-spacing: -.035em; }
+  #tab-briefing .bf-notes { border-radius: 6px; line-height: 1.55; }
+  #tab-briefing .bf-options { background: var(--panel); padding-inline: 12px; border: 1px solid var(--line); border-radius: 7px; }
+  #tab-briefing .bf-library label { font-size: 12px; }
+  #tab-briefing .bf-pressure-grid img, #tab-briefing #bfSatelliteFrame img { border-radius: 7px; }
+}
+@media screen and (max-width: 950px) {
+  :root { --workspace-width: calc(100% - 44px); }
+  .header-row { gap: 16px; }
+  .main-tab-nav { gap: 15px; }
+}
+@media screen and (max-width: 700px) {
+  :root { --workspace-width: calc(100% - 28px); }
+  .header-row { flex-wrap: wrap; gap: 0 6px; }
+  .header-row h1 { min-height: 42px; font-size: 13px; gap: 4px; }
+  .header-row h1 svg { width: 20px; }
+  .main-tab-nav { order: 2; width: 100%; height: 34px; }
+  .main-tab-nav .tab span { font-size: 13px; }
+  .workspace-header-controls { gap: 4px; }
+  .workspace-header-controls > button, .rio-time-display select { padding: 4px 5px; font-size: 11px; }
+  .workspace-header-controls #sidebarToggle { max-width: 13ch; }
+  #tab-forecast .fc-page, #tab-validation .val-page, #tab-briefing .bf-page { padding-top: 18px; }
+  .overview-map-grid:has(#overviewImagery:not([hidden])) { grid-template-columns: minmax(0, 1fr); }
+  .overview-map-grid { --overview-map-height: 240px; gap: 11px; }
+  .map-time-toolbar { flex-wrap: wrap; }
+  .map-time-toolbar .overview-pin-wind { flex-basis: 100%; }
+  .analysis-settings .meta-block { overflow-wrap: anywhere; }
+}
+@media screen {
+  .overview-map-host .leaflet-tile-pane { filter: saturate(.62) contrast(.96); }
+  #tab-forecast .fc-ensemble-row[data-chart-view="uncertainty"] { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+}

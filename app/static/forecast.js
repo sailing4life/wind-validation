@@ -22,6 +22,7 @@ let _biasWsMs = 0;
 let _validationQueryId = '';
 let _selectedModels = new Set();
 let _correctedOnly = false;
+let _bestForecastDrawing = null;
 let _relayoutHandler = null;   // for range-slider sync
 let _ensembleData = null;
 let _gradientData = null;
@@ -108,75 +109,82 @@ function bestSeriesLabel() {
 }
 
 let overviewHour = null;
+let overviewHours = [];
 
-function overviewForecastHours(series, window, now) {
-  const start = window ? Date.parse(window.start) : now;
-  const end = window ? Date.parse(window.end) : now + 12 * 3600000;
-  const hours = (series?.hours || []).filter(hour => {
-    const time = Date.parse(hour.time_utc);
-    return time >= start && time <= end;
+function closestOverviewHour(time) {
+  const target = fcPlotTime(time);
+  if (target == null || !overviewHours.length) return -1;
+  let index = 0;
+  let distance = Infinity;
+  overviewHours.forEach((hour, i) => {
+    const delta = Math.abs(fcPlotTime(hour.time_utc) - target);
+    if (delta < distance) { distance = delta; index = i; }
   });
-  if (hours.length <= 7) return hours;
-  const step = (hours.length - 1) / 6;
-  return Array.from({length: 7}, (_, index) => hours[Math.round(index * step)]);
+  return index;
+}
+
+function setOverviewHour(index, {syncMap = true, user = false} = {}) {
+  const hour = overviewHours[index];
+  if (!hour) return;
+  const slider = document.getElementById('overviewForecastTime');
+  const label = fcLocalTime(hour.time_utc);
+  const height = mastheadFactor();
+  const knots = (value) => Number.isFinite(value) ? `${(value * MS_TO_KT * height).toFixed(1)} kt` : '';
+  const speed = knots(hour.corrected_ws_ms ?? hour.ws_ms);
+  const gust = knots(hour.corrected_gust_ms ?? hour.gust_ms);
+  const direction = hour.corrected_wd_deg ?? hour.wd_deg;
+  slider.value = index;
+  slider.setAttribute('aria-valuetext', `${label} · ${appTime.label()}`);
+  document.getElementById('overviewMapTime').value = label;
+  document.getElementById('overviewPinWind').value = [speed, Number.isFinite(direction) ? `${Math.round(direction) % 360}°` : '',
+    gust ? `gust ${gust}` : ''].filter(Boolean).join(' · ');
+  if (syncMap) {
+    overviewHour = hour.time_utc;
+    globalThis.overviewMap?.setForecastHour(overviewHour, user);
+  }
 }
 
 function renderOverviewForecast() {
+  const series = bestSeries();
+  const race = globalThis.rioRaceWindow?.();
   const target = document.getElementById('overviewForecastHours');
   if (!target) return;
-  const modelSource = document.getElementById('overviewForecastSource');
-  const series = bestSeries();
-  const window = globalThis.rioRaceWindow?.();
-  const hours = overviewForecastHours(series, window, Date.now());
-  target.replaceChildren();
-  modelSource.textContent = series
-    ? `${series === forecastData.blend ? 'Model blend' : series.model_id} · ${window ? 'Race window' : 'Next 12 hours'} · ${appTime.label()}`
+  const run = fcPlotTime(series?.run_time_utc);
+  document.getElementById('overviewForecastSource').textContent = series
+    ? [series === forecastData.blend ? bestSeriesLabel() : series.provider || series.model_id,
+      run != null ? `Run ${new Date(run).toISOString().slice(0, 16).replace('T', ' ')} UTC` : '',
+      appTime.label()].filter(Boolean).join(' · ')
     : '';
-  if (!hours.length) {
-    const empty = document.createElement('p');
-    empty.className = 'fc-empty';
-    empty.textContent = !series ? 'Load a forecast for the selected point.'
-      : window ? 'The loaded forecast has no hours in the chosen race window.'
-        : 'The loaded forecast has no values in the next 12 hours.';
-    target.append(empty);
+  const raceButton = document.getElementById('rioRaceOpen');
+  if (raceButton) {
+    const timeLabel = {hour: '2-digit', minute: '2-digit'};
+    raceButton.textContent = race ? `Race ${appTime.format(race.start, timeLabel)}–${appTime.format(race.end, timeLabel)}` : 'Race window';
+    raceButton.title = race ? `${fcLocalTime(race.start)} – ${fcLocalTime(race.end)} · ${appTime.label()}` : 'Set Rio race window';
+  }
+  overviewHours = (series?.hours || []).filter(hour => fcPlotTime(hour.time_utc) != null)
+    .sort((a, b) => fcPlotTime(a.time_utc) - fcPlotTime(b.time_utc));
+  target.hidden = !overviewHours.length;
+  if (!overviewHours.length) {
     overviewHour = null;
     globalThis.overviewMap?.setForecastHour(null);
     return;
   }
-  const grid = document.createElement('div');
-  grid.className = 'overview-hour-grid';
-  if (!hours.some(hour => hour.time_utc === overviewHour)) overviewHour = hours[0].time_utc;
-  const knots = number => Number.isFinite(number) ? Math.round(number * MS_TO_KT) : null;
-  for (const hour of hours) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'overview-hour';
-    button.dataset.timeUtc = hour.time_utc;
-    button.setAttribute('aria-pressed', String(overviewHour === hour.time_utc));
-    const time = document.createElement('time');
-    time.dateTime = hour.time_utc;
-    time.textContent = appTime.format(hour.time_utc);
-    const speed = knots(hour.corrected_ws_ms ?? hour.ws_ms);
-    const wind = document.createElement('strong');
-    wind.textContent = speed == null ? '—' : `${speed} kt`;
-    const gust = knots(hour.corrected_gust_ms ?? hour.gust_ms);
-    const direction = hour.corrected_wd_deg ?? hour.wd_deg;
-    const detail = document.createElement('small');
-    detail.textContent = [
-      Number.isFinite(direction) ? `from ${Math.round(direction) % 360}°` : '',
-      gust != null ? `gust ${gust} kt` : '',
-    ].filter(Boolean).join(' · ');
-    button.append(time, wind, detail);
-    button.addEventListener('click', () => {
-      overviewHour = hour.time_utc;
-      for (const option of grid.children) option.setAttribute('aria-pressed', String(option === button));
-      globalThis.overviewMap?.setForecastHour(overviewHour, true);
-    });
-    grid.append(button);
-  }
-  target.append(grid);
-  globalThis.overviewMap?.setForecastHour(overviewHour);
+  const slider = document.getElementById('overviewForecastTime');
+  slider.max = overviewHours.length - 1;
+  slider.disabled = overviewHours.length === 1;
+  const existing = overviewHours.findIndex(hour => hour.time_utc === overviewHour);
+  setOverviewHour(existing < 0 ? closestOverviewHour(Date.now()) : existing);
 }
+
+document.getElementById('overviewForecastTime').addEventListener('input', event => {
+  setOverviewHour(Number(event.target.value), {syncMap: false});
+});
+document.getElementById('overviewForecastTime').addEventListener('change', event => {
+  setOverviewHour(Number(event.target.value), {user: true});
+});
+document.getElementById('overviewForecastNow').addEventListener('click', () => {
+  setOverviewHour(closestOverviewHour(Date.now()), {user: true});
+});
 
 function modelColor(modelId) {
   if (!forecastData) return '#94a3b8';
@@ -209,7 +217,7 @@ document.getElementById('fcCorrectedOnly')?.addEventListener('change', e => {
 });
 // Masthead height rescales displayed wind instantly — no re-fetch needed.
 document.getElementById('fcMastHeight')?.addEventListener('input', () => {
-  if (forecastData) { renderBestForecastChart(); renderForecastTable(); }
+  if (forecastData) { renderOverviewForecast(); renderBestForecastChart(); renderForecastTable(); }
 });
 
 // â”€â”€ API call â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -378,141 +386,93 @@ const _SYNC_CHART_IDS = [
 function syncChartRanges(range) {
   for (const id of _SYNC_CHART_IDS) {
     const el = document.getElementById(id);
-    if (el && el._fullLayout) Plotly.relayout(el, { 'xaxis.range': range });
+    if (el && el._fullLayout) Plotly.relayout(el, range ? {'xaxis.range': range} : {'xaxis.autorange': true});
   }
 }
 
 // â”€â”€ Chart 1: Best Forecast (winner model, expedition style) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 function renderBestForecastChart() {
   const panel = document.getElementById('fcBestPanel');
-  const chartDiv = document.getElementById('fcBestChart');
-  if (!panel || !chartDiv) return;
+  const chart = document.getElementById('fcBestChart');
+  if (!panel || !chart || panel.hidden) return;
   const winner = bestSeries();
   if (!winner) { panel.style.display = 'none'; return; }
-
   panel.style.display = '';
-  const mf = mastheadFactor();
-  document.getElementById('fcBestTitle').textContent = bestSeriesLabel() + (winner.hours.some(h => h.ws_p10_ms != null && h.ws_p90_ms != null) ? ' · p10–p90 band' : ' · uncertainty unavailable')
-    + (mf > 1 ? ` · ${document.getElementById('fcMastHeight').value} m masthead` : '');
 
-  const times = winner.hours.map(h => h.time_utc);
-  const ws_kt = winner.hours.map(h => h.corrected_ws_ms != null ? +(h.corrected_ws_ms * MS_TO_KT * mf).toFixed(1) : (h.ws_ms != null ? +(h.ws_ms * MS_TO_KT * mf).toFixed(1) : null));
-  const p10_kt = winner.hours.map(h => h.ws_p10_ms != null ? +(h.ws_p10_ms * MS_TO_KT * mf).toFixed(1) : null);
-  const p90_kt = winner.hours.map(h => h.ws_p90_ms != null ? +(h.ws_p90_ms * MS_TO_KT * mf).toFixed(1) : null);
-  const gust_kt = winner.hours.map(h => (h.corrected_gust_ms ?? h.gust_ms) != null ? +((h.corrected_gust_ms ?? h.gust_ms) * MS_TO_KT * mf).toFixed(1) : null);
-  const wd = winner.hours.map(h => h.corrected_wd_deg ?? h.wd_deg);
+  const factor = mastheadFactor() * MS_TO_KT;
+  const time = winner.hours.map(hour => hour.time_utc);
+  const knots = value => Number.isFinite(value) ? +(value * factor).toFixed(1) : null;
+  const speed = winner.hours.map(hour => knots(hour.corrected_ws_ms ?? hour.ws_ms));
+  const gust = winner.hours.map(hour => knots(hour.corrected_gust_ms ?? hour.gust_ms));
+  const direction = winner.hours.map(hour => hour.corrected_wd_deg ?? hour.wd_deg);
+  const lower = winner.hours.map(hour => Number.isFinite(hour.ws_p10_ms) && Number.isFinite(hour.ws_p90_ms) ? knots(hour.ws_p10_ms) : null);
+  const upper = winner.hours.map(hour => Number.isFinite(hour.ws_p10_ms) && Number.isFinite(hour.ws_p90_ms) ? knots(hour.ws_p90_ms) : null);
+  const hasBand = upper.some(Number.isFinite);
+  const adjusted = winner.hours.some(hour => Number.isFinite(hour.corrected_ws_ms)) &&
+    forecastData.calibration?.status !== 'insufficient_history';
+  document.getElementById('fcBestTitle').textContent = [
+    document.getElementById('fcMastHeight').value + ' m wind',
+    hasBand ? 'Forecast p10–p90' : null,
+    globalThis.rioRaceWindow?.() ? 'Shaded race window' : null,
+  ].filter(Boolean).join(' · ');
 
-  const mainWs = ws_kt;
-  const mainLabel = forecastData.calibration?.status === 'insufficient_history' ? 'Raw TWS (kt)' : 'Corrected TWS (kt)';
-
-  const traces = [];
-  if (p10_kt.some(v => v != null) && p90_kt.some(v => v != null)) {
-    traces.push({ x: times, y: p10_kt, type: 'scatter', mode: 'lines', line: { width: 0 }, hoverinfo: 'skip', showlegend: false });
-    traces.push({ x: times, y: p90_kt, name: 'TWS p10–p90', type: 'scatter', mode: 'lines', fill: 'tonexty', fillcolor: 'rgba(37,99,235,.16)', line: { width: 0 } });
-  }
-
-  // TWS (or corrected)  -  blue solid line+markers+labels
-  const speedTrace = {
-    x: times, y: mainWs,
-    name: mainLabel,
-    type: 'scatter', mode: 'lines+markers+text',
-    line: { color: '#2563eb', width: 2 },
-    marker: { color: '#2563eb', size: 6 },
-    text: every3hText(times, mainWs),
-    textposition: 'top center',
-    textfont: { size: 10, color: '#1e3a8a', weight: 600 },
-    yaxis: 'y1', legendgroup: 'best-wind-speed',
-  };
-  traces.push(speedTrace);
-
-  // Gust  -  light blue dashed+X+labels
-  if (gust_kt.some(v => v != null)) {
-    traces.push({
-      x: times, y: gust_kt,
-      name: 'Gust (kt)',
-      type: 'scatter', mode: 'lines+markers+text',
-      line: { color: '#93c5fd', width: 1.5, dash: 'dash' },
-      marker: { color: '#93c5fd', size: 6, symbol: 'x' },
-      text: every3hText(times, gust_kt),
-      textposition: 'top center',
-      textfont: { size: 9, color: '#1e40af' },
-      yaxis: 'y1',
-    });
-  }
-
-  // TWD  -  red line+markers+labels, right axis
-  const directionTrace = {
-    x: times, y: wd,
-    name: 'TWD ( deg)',
-    type: 'scatter', mode: 'lines+markers+text',
-    line: { color: '#dc2626', width: 1.5 },
-    marker: { color: '#dc2626', size: 5 },
-    text: every3hText(times, wd, v => String(Math.round(v))),
-    textposition: 'top center',
-    textfont: { size: 9, color: '#dc2626' },
-    connectgaps: false,
-    yaxis: 'y2', legendgroup: 'best-wind-direction',
-  };
-  traces.push(directionTrace);
-  if (winner !== forecastData.blend) {
-    traces.push(...forecastRunMarkers(winner, speedTrace, ' kt'),
-      ...forecastRunMarkers(winner, directionTrace, '°'));
-  }
-
-  const mobile = window.innerWidth < 700;
-  _forecastIsMobile = mobile;
-  if (mobile) traces.forEach(trace => {
-    if (trace.mode?.includes('text')) { trace.mode = trace.mode.replace('+text', ''); delete trace.text; }
+  const wind = {x: time, y: speed, name: adjusted ? 'Corrected wind' : 'Wind', type: 'scatter', mode: 'lines',
+    line: {color: '#2057a2', width: 2.4}, legendgroup: 'wind', hovertemplate: '%{y:.1f} kt<extra>%{fullData.name}</extra>'};
+  const bearing = {x: time, y: direction, name: 'Direction', type: 'scatter', mode: 'lines', yaxis: 'y2',
+    line: {color: '#2057a2', width: 2}, hovertemplate: '%{y:.0f}°<extra>%{fullData.name}</extra>'};
+  const traces = hasBand ? [
+    {x: time, y: lower, type: 'scatter', mode: 'lines', showlegend: false, hoverinfo: 'skip', line: {width: 0}},
+    {x: time, y: upper, name: 'Forecast p10–p90', type: 'scatter', mode: 'lines', fill: 'tonexty',
+      fillcolor: 'rgba(86,143,214,.24)', line: {width: 0}, hoverinfo: 'skip'},
+  ] : [];
+  traces.push(wind);
+  if (gust.some(Number.isFinite)) traces.push({
+    x: time, y: gust, name: 'Gusts', type: 'scatter', mode: 'lines',
+    line: {color: '#263c61', width: 1.8, dash: 'dash'}, hovertemplate: '%{y:.1f} kt<extra>Gusts</extra>',
   });
-  const mobileRange = mobile && times.length ? [fcPlotTime(times[0]), fcPlotTime(new Date(new Date(times[0]).getTime() + 12 * 3600000).toISOString())] : null;
+  traces.push(bearing);
+  if (winner !== forecastData.blend) {
+    traces.push(...forecastRunMarkers(winner, wind, ' kt'), ...forecastRunMarkers(winner, bearing, '°'));
+  }
 
-  const layout = {
-    ...LIGHT_LAYOUT,
-    height: 480,
-    margin: { t: 70, b: 30, l: 55, r: 65 },
-    legend: { orientation: 'h', x: 0, y: 1.18, font: { size: 11 } },
-    xaxis: {
-      ...LIGHT_XAXIS,
-      ...(mobileRange ? {range: mobileRange} : {}),
-      rangeselector: {
-        buttons: [
-          { count: 12, label: '12h', step: 'hour', stepmode: 'backward' },
-          { count: 24, label: '24h', step: 'hour', stepmode: 'backward' },
-          { count: 48, label: '48h', step: 'hour', stepmode: 'backward' },
-          { step: 'all', label: 'All' },
-        ],
-        bgcolor: '#f1f5f9',
-        activecolor: '#0369a1',
-        bordercolor: '#e2e8f0',
-        font: { size: 10 },
-      },
-      rangeslider: { visible: true, thickness: 0.06 },
-    },
-    yaxis: { ...LIGHT_YAXIS('kt'), zeroline: false },
-    yaxis2: {
-      title: ' deg', overlaying: 'y', side: 'right',
-      range: [0, 360], dtick: 90,
-      gridcolor: 'transparent',
-      tickfont: { color: '#dc2626' },
-      titlefont: { color: '#dc2626' },
-    },
-  };
+  _forecastIsMobile = window.innerWidth < 700;
+  const race = globalThis.rioRaceWindow?.();
+  const first = fcPlotTime(time[0]);
+  const last = fcPlotTime(time.at(-1));
+  const hourMs = 3_600_000;
+  const raceStart = race ? fcPlotTime(race.start) : null;
+  const raceEnd = race ? fcPlotTime(race.end) : null;
+  const range = raceStart != null && raceEnd != null && raceStart < last && raceEnd > first
+    ? [Math.max(first, raceStart - 2 * hourMs), Math.min(last, raceEnd + 2 * hourMs)]
+    : _forecastIsMobile && last - first > 12 * hourMs ? [first, first + 12 * hourMs] : null;
+  const drawing = fcLocalPlot(chart, traces, {
+    ...LIGHT_LAYOUT, plot_bgcolor: '#fff', height: _forecastIsMobile ? 377 : 409,
+    margin: {t: 34, b: 42, l: 47, r: 16},
+    legend: {orientation: 'h', x: 0, y: 1.12}, hovermode: 'closest',
+    xaxis: {...LIGHT_XAXIS, anchor: 'y2', ...(range ? {range} : {}),
+      rangeslider: {visible: time.length > 1, thickness: .055}},
+    yaxis: {...LIGHT_YAXIS('Wind · kt'), domain: [.44, 1], zeroline: false},
+    yaxis2: {...LIGHT_YAXIS('Direction · °'), domain: [0, .34], range: [0, 360],
+      tickvals: [0, 90, 180, 270, 360], zeroline: false},
+  }, {responsive: true, displayModeBar: false});
+  _bestForecastDrawing = drawing;
+  drawing.then(() => {
+    if (_bestForecastDrawing !== drawing) return;
+    if (_relayoutHandler) chart.removeListener('plotly_relayout', _relayoutHandler);
+    _relayoutHandler = event => {
+      const next = event['xaxis.range'] || (event['xaxis.range[0]'] != null
+        ? [event['xaxis.range[0]'], event['xaxis.range[1]']] : null);
+      if (next) syncChartRanges(next);
+      else if (event['xaxis.autorange']) syncChartRanges(null);
+    };
+    chart.on('plotly_relayout', _relayoutHandler);
+    chart.removeListener('plotly_click', selectOverviewChartHour);
+    chart.on('plotly_click', selectOverviewChartHour);
+  });
+}
 
-  fcLocalPlot(chartDiv, traces, layout, { responsive: true, displayModeBar: false });
-
-  // Re-attach range-sync listener (replaces previous one on re-render)
-  if (_relayoutHandler) chartDiv.removeListener('plotly_relayout', _relayoutHandler);
-  _relayoutHandler = (ev) => {
-    if (ev['xaxis.range[0]'] != null) {
-      syncChartRanges([ev['xaxis.range[0]'], ev['xaxis.range[1]']]);
-    } else if (ev['xaxis.autorange']) {
-      for (const id of _SYNC_CHART_IDS) {
-        const el = document.getElementById(id);
-        if (el && el._fullLayout) Plotly.relayout(el, { 'xaxis.autorange': true });
-      }
-    }
-  };
-  chartDiv.on('plotly_relayout', _relayoutHandler);
+function selectOverviewChartHour(event) {
+  setOverviewHour(closestOverviewHour(event.points?.[0]?.x), {user: true});
 }
 
 // â”€â”€ Chart 2: Ensemble (all selected models + mean Â± 1Ïƒ) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -644,7 +604,7 @@ function renderPrecipChart() {
   const times = winner.hours.map(h => h.time_utc);
   const precip = winner.hours.map(h => h.precip_mm != null ? +h.precip_mm.toFixed(2) : null);
 
-  if (!precip.some(v => v != null && v > 0)) { panel.style.display = 'none'; return; }
+  if (!precip.some(Number.isFinite)) { panel.style.display = 'none'; return; }
   panel.style.display = '';
 
 
@@ -1026,15 +986,15 @@ function renderGradientChart() {
 
   fcLocalPlot(el, traces, {
     ...LIGHT_LAYOUT,
-    height: 310,
-    margin: { t: 20, b: 50, l: 55, r: 65 },
+    height: 365,
+    margin: { t: 20, b: 50, l: 51, r: 18 },
     legend: { orientation: 'h', x: 0, y: 1.12, font: { size: 10 } },
-    xaxis: { ...LIGHT_XAXIS },
-    yaxis: { ...LIGHT_YAXIS('kt'), zeroline: false },
+    xaxis: { ...LIGHT_XAXIS, anchor: 'y2' },
+    yaxis: { ...LIGHT_YAXIS('Wind · kt'), domain: [.45, 1], zeroline: false },
     yaxis2: {
-      title: ' deg', overlaying: 'y', side: 'right',
+      title: 'Direction · °', domain: [0, .34],
       range: [0, 360], dtick: 90,
-      gridcolor: 'transparent',
+      gridcolor: '#e2e8f0',
       tickfont: { color: '#dc2626' },
       titlefont: { color: '#dc2626' },
     },
@@ -1281,7 +1241,7 @@ document.getElementById('fcLoadExtras').addEventListener('click', async () => {
   const state = forecastData;
   document.getElementById('fcExtrasStatus').textContent = 'Loading extra detail…';
   try {
-    if (document.getElementById('fcChartView').value === 'upperair') await loadGradientWind();
+    if (forecastWorkspaceView === 'upperair') await loadGradientWind();
     else await loadEnsemble();
   }
   finally {

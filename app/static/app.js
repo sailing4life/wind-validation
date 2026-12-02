@@ -88,6 +88,10 @@ function refreshRioLocation() {
     link.removeAttribute('target');
     link.removeAttribute('rel');
   }
+  const raceButton = document.getElementById('rioRaceOpen');
+  if (raceButton) raceButton.hidden = !inRio;
+  const timeDisplay = document.getElementById('rioTimeDisplay');
+  if (timeDisplay) timeDisplay.hidden = !inRio;
   const nowStatus = document.getElementById('fcRioNowStatus');
   nowStatus.hidden = !inRio;
   nowStatus.textContent = inRio ? 'Checking station reports…' : '';
@@ -210,6 +214,8 @@ function updateSidebarAction() {
 function updateLocationHeading() {
   const name = selectedLocationRecord?.name || `Point ${Number(latInput.value).toFixed(3)}, ${Number(lonInput.value).toFixed(3)}`;
   document.getElementById('fcLocationTitle').textContent = name;
+  const locationButton = document.getElementById('sidebarToggle');
+  if (locationButton) locationButton.textContent = selectedLocationRecord?.name || 'Location';
   document.getElementById('fcFreshness').textContent = selectedLocationRecord?.monitoring_enabled
     ? 'Loading the latest saved forecast…' : 'On demand · load a forecast or analyse recent observations.';
 }
@@ -1105,39 +1111,35 @@ document.querySelectorAll('input[name="querySource"]').forEach((radio) => {
 window.addEventListener("resize", () => drawCharts());
 runBtn.addEventListener("click", runValidation);
 
-// ── Sidebar toggle: collapsible workspace on desktop, drawer on mobile ────────
+// The location drawer is available from every workspace.
 (function () {
-  const toggleBtn = document.getElementById('sidebarToggle');
-  const sidebar   = document.querySelector('.app-sidebar');
-  const overlay   = document.getElementById('sidebarOverlay');
-  if (!toggleBtn || !sidebar || !overlay) return;
+  const toggle = document.getElementById('sidebarToggle');
+  const sidebar = document.getElementById('locationSidebar');
+  const overlay = document.getElementById('sidebarOverlay');
+  if (!toggle || !sidebar || !overlay) return;
 
-  const mobile = () => window.innerWidth <= 768;
-  function openSidebar()  { sidebar.classList.add('open');    overlay.classList.add('open'); }
-  function closeSidebar() { sidebar.classList.remove('open'); overlay.classList.remove('open'); }
-  function setDesktopCollapsed(collapsed) {
-    document.body.classList.toggle('sidebar-collapsed', collapsed);
-    toggleBtn.setAttribute('aria-label', collapsed ? 'Show sidebar' : 'Collapse sidebar');
-    toggleBtn.title = collapsed ? 'Show sidebar' : 'Collapse sidebar';
-    localStorage.setItem('wind-validation.sidebar-collapsed', String(collapsed));
+  function setOpen(open, returnFocus = false) {
+    sidebar.classList.toggle('open', open);
+    overlay.classList.toggle('open', open);
+    sidebar.inert = !open;
+    toggle.setAttribute('aria-expanded', String(open));
+    if (open) sidebar.querySelector('input, select, button')?.focus();
+    else if (returnFocus) toggle.focus();
+    if (open) map.invalidateSize();
   }
-  if (!mobile()) setDesktopCollapsed(localStorage.getItem('wind-validation.sidebar-collapsed') === 'true');
-
-  toggleBtn.addEventListener('click', () => {
-    if (mobile()) {
-      sidebar.classList.contains('open') ? closeSidebar() : openSidebar();
-    } else {
-      setDesktopCollapsed(!document.body.classList.contains('sidebar-collapsed'));
-    }
+  setOpen(false);
+  toggle.addEventListener('click', () => setOpen(!sidebar.classList.contains('open')));
+  overlay.addEventListener('click', () => setOpen(false, true));
+  sidebar.querySelector('a[href="#validation"]')?.addEventListener('click', () => setOpen(false, true));
+  sidebar.addEventListener('keydown', event => {
+    if (event.key === 'Escape') setOpen(false, true);
   });
-  overlay.addEventListener('click', closeSidebar);
-  window.addEventListener('resize', () => { if (!mobile()) closeSidebar(); });
-
-  // Close sidebar after validate on mobile
-  runBtn.addEventListener('click', () => {
-    if (mobile()) closeSidebar();
-  });
+  runBtn.addEventListener('click', () => setOpen(false));
 })();
+document.getElementById('rioRaceOpen')?.addEventListener('click', () => {
+  const dialog = document.getElementById('rioRaceDialog');
+  if (!dialog.open) dialog.showModal();
+});
 
 // ── expedition log validation ─────────────────────────────────────────────────
 async function runExpeditionValidation() {

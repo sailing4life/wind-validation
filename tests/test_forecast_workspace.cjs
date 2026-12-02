@@ -119,3 +119,34 @@ test('Overview station history remains a 12-hour window when Analysis loads two 
   assert.deepEqual(Array.from(result.series), [boundary]);
   assert.deepEqual(Array.from(result.observations), [latest]);
 });
+
+test('map time uses the nearest native forecast time and commits only on selection', () => {
+  const values = {
+    overviewForecastTime: {setAttribute() {}}, overviewMapTime: {}, overviewPinWind: {},
+  };
+  const moves = [];
+  const first = '2026-12-02T15:00:00Z';
+  const half = '2026-12-02T15:30:00Z';
+  const ctx = vm.createContext({
+    MS_TO_KT: 1.94384,
+    overviewHours: [{time_utc: first}, {time_utc: half, ws_ms: 5, wd_deg: 120}],
+    overviewHour: first,
+    document: {getElementById: id => values[id]},
+    appTime: {label: () => 'Rio time'},
+    fcPlotTime: value => Number.isFinite(value) ? value : Date.parse(value),
+    fcLocalTime: value => value,
+    mastheadFactor: () => 1,
+    overviewMap: {setForecastHour: (...args) => moves.push(args)},
+  });
+  for (const name of ['closestOverviewHour', 'setOverviewHour', 'selectOverviewChartHour']) {
+    vm.runInContext(sourceFunction('forecast.js', name), ctx);
+  }
+  ctx.setOverviewHour(1, {syncMap: false});
+  assert.equal(values.overviewMapTime.value, half);
+  assert.equal(moves.length, 0);
+  assert.equal(ctx.overviewHour, first);
+  ctx.selectOverviewChartHour({points: [{x: Date.parse(half) - 60_000}]});
+  assert.deepEqual(moves, [[half, true]]);
+  assert.equal(ctx.overviewHour, half);
+  assert.equal(values.overviewPinWind.value, '9.7 kt · 120°');
+});

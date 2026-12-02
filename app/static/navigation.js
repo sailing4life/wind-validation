@@ -21,7 +21,7 @@
     globalThis.overviewMap?.sync();
     document.title = `${tabs.find(tab => tab.dataset.tab === name).querySelector('span').textContent} · Wind Validation`;
     main.scrollTop = positions.get(name) || 0;
-    document.getElementById('analysisOptions').open = name === 'validation';
+    if (name === 'forecast' && typeof renderForecastWorkspace === 'function') renderForecastWorkspace();
     if (typeof updateSidebarAction === 'function') updateSidebarAction();
     if (name === 'briefing' && typeof renderBriefingTab === 'function') renderBriefingTab();
     if (name === 'validation' && typeof drawCharts === 'function') drawCharts();
