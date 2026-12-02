@@ -22,7 +22,6 @@ from .catalog import (
     RIO_PUSH_MODEL_IDS,
     WRF_1KM_ID,
     WRF_333M_ID,
-    WRF_GFS_3KM_ID,
     select_candidate_models,
 )
 from .config import Settings
@@ -581,7 +580,7 @@ class ValidationService:
                     late_imports.add(mid)
         candidates = [
             model for model in candidates
-            if model.model_id not in {WRF_GFS_3KM_ID, WRF_333M_ID} or model.model_id in latest_run
+            if model.model_id != WRF_333M_ID or model.model_id in latest_run
         ]
 
         def nearest_fc(model_id: str, slat: float, slon: float, t: datetime, not_after: datetime | None = None):
@@ -1029,7 +1028,7 @@ class ValidationService:
         # model_id → valid_time → (forecast, calibration)
         member_hours: dict[str, dict[datetime, tuple[ForecastValue, dict]]] = defaultdict(dict)
         for model in catalog:
-            if model.status != "ACTIVE" or model.model_id == WRF_GFS_3KM_ID:
+            if model.status != "ACTIVE":
                 continue
             if rio_bay and not in_bbox(lat, lon, model.coverage_bbox):
                 continue
