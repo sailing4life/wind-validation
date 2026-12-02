@@ -82,3 +82,19 @@ test('race shading requires an active window with visible data coverage and leav
   assert.equal(shaded.x0, Date.parse(x[1]));
   assert.equal(shaded.x1, Date.parse(x[2]));
 });
+
+test('compact race axes show local hours, annotate a date change and opt out of default shading', async () => {
+  const {appTime, plots, context} = setup();
+  const graph = {id: 'fcBestChart', on() {}};
+  appTime.setLocation({name: 'SSL Rio'});
+  const x = ['2026-12-07T01:00:00Z', '2026-12-07T03:00:00Z', '2026-12-07T05:00:00Z'];
+  context.rioRaceForecastContext = () => ({active: {start: x[0], end: x[1]}});
+  const shape = {type: 'line'};
+  const timeOptions = {compactTime: true, maxTicks: 4, showRace: false};
+  const traces = [{type: 'scatter', x, y: [5, 6, 7]}];
+  await appTime.plot(graph, traces, {shapes: [shape], xaxis: {range: x.slice(1)}}, {}, timeOptions);
+  assert.deepEqual(Array.from(plots.at(-1).layout.xaxis.ticktext), ['00:00', '00:30', '01:00', '01:30', '02:00']);
+  assert.equal(plots.at(-1).layout.shapes.length, 1);
+  await appTime.plot(graph, traces, {shapes: [shape]}, {}, timeOptions);
+  assert.deepEqual(Array.from(plots.at(-1).layout.xaxis.ticktext), ['22:00<br>06 Dec', '23:00', '00:00<br>07 Dec', '01:00', '02:00']);
+});

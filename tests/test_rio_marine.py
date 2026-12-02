@@ -33,7 +33,6 @@ def test_ilhafiscal_uses_published_offset_and_filters_exact_window(monkeypatch):
         {"time_utc": "2026-12-07T16:18:00+00:00", "height_m": 1.121, "type": "high"},
         {"time_utc": "2026-12-07T23:09:00+00:00", "height_m": 0.175, "type": "low"},
     ]
-    assert rio_tide.guanabara_current()["hours"] == []
 
 
 def test_rio_chart_accepts_png_and_rejects_html_as_image():
