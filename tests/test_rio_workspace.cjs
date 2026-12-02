@@ -99,6 +99,7 @@ test('an overnight race window restores only for the same site and can be cleare
   elements.RaceClear.click();
   assert.equal(context.rioRaceWindow(), null);
   assert.equal(events.at(-1).detail, null);
+  assert.equal(elements.RaceDate.value, '2026-12-06');
 });
 
 test('model comparison uses common timestamps, shows missing and archived sources, and detects a persistent turn across north', () => {
@@ -126,6 +127,36 @@ test('model comparison uses common timestamps, shows missing and archived source
   assert.doesNotMatch(summary, /19\.4|35\.0/);
 
   apply(elements, '2026-12-08', '13:00', '16:00');
-  assert.match(elements.RaceForecastContent.textContent, /No models contain wind data in this window/);
-  assert.match(elements.RaceForecastContent.textContent, /No hours in window/);
+  assert.equal(context.rioRaceForecastContext().status, 'outside');
+  assert.match(elements.RaceForecastContent.textContent, /No loaded wind forecast has values in the selected race window/);
+  assert.ok(elements.RaceForecastContent.children.every(child => child.tag === 'p'));
+});
+
+test('a saved historical window stays available for briefs but does not control the live forecast', () => {
+  const {context, elements} = setup();
+  apply(elements, '2026-12-05', '13:00', '16:00');
+  const historical = {model_id: 'gfs_global', hours: [{time_utc: '2026-12-05T17:00:00Z', ws_ms: 5}]};
+  context.renderRioForecast({models: [historical]});
+  assert.equal(context.rioRaceWindow().start, '2026-12-05T16:00:00.000Z');
+  assert.equal(context.rioRaceForecastContext(historical).active, null);
+  assert.equal(context.rioRaceForecastContext().status, 'past');
+  assert.match(elements.RaceStatus.textContent, /saved race window has ended/);
+  assert.match(elements.RaceForecastContent.textContent, /Choose new race times/);
+  assert.equal(elements.RaceDate.value, '2026-12-05');
+});
+
+test('forecast context requires a sampled wind value in the window for the selected model', () => {
+  const {context, elements} = setup();
+  apply(elements, '2026-12-07', '13:15', '13:30');
+  assert.equal(context.rioRaceForecastContext().status, 'unavailable');
+  const sparse = {model_id: 'gfs_global', hours: [
+    {time_utc: '2026-12-07T16:00:00Z', ws_ms: 3},
+    {time_utc: '2026-12-07T16:15:00Z', ws_ms: null},
+    {time_utc: '2026-12-07T17:00:00Z', ws_ms: 5},
+  ]};
+  const covered = {model_id: 'wrf_rio', hours: [{time_utc: '2026-12-07T16:30:00Z', ws_ms: 0}]};
+  context.renderRioForecast({models: [sparse, covered]});
+  assert.equal(context.rioRaceForecastContext().active.end, '2026-12-07T16:30:00.000Z');
+  assert.equal(context.rioRaceForecastContext(covered).status, 'active');
+  assert.equal(context.rioRaceForecastContext(sparse).status, 'outside');
 });

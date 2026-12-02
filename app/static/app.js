@@ -27,6 +27,8 @@ const timePlot       = document.getElementById("timePlot");
 const dirPlot        = document.getElementById("dirPlot");
 const chartStatus    = document.getElementById("chart-status");
 const modelToggles   = document.getElementById("modelToggles");
+const analysisStationSelect = document.getElementById('analysisStation');
+const analysisHistoryPreset = document.getElementById('analysisHistoryPreset');
 
 // ── map ──────────────────────────────────────────────────────────────────────
 const map = L.map("map").setView([50.5, 7.0], 5);
@@ -193,11 +195,14 @@ function locationSelectionChanged(location) {
   if (typeof bfClearArchivedRange === 'function') bfClearArchivedRange();
   if (typeof resetForecastLocation === 'function') resetForecastLocation();
   refreshRioLocation();
-  latestSeries = []; latestStationSeries = []; drawCharts();
+  latestSeries = []; latestStationSeries = []; currentAnalysis = null;
+  analysisStationId = null; stationAnalysisSeries = []; analysisStationNames.clear();
+  analysisMode = 'pin'; loadedAnalysisHours = null;
   rankingBody.replaceChildren(); stationsList.replaceChildren(); modelToggles.replaceChildren();
   metaBlock.replaceChildren(); stationLayer.clearLayers(); obsLayer.clearLayers();
-  document.getElementById('stationEvidence').style.display = 'none';
-  windowInfo.textContent = 'No analysis loaded for this location';
+  refreshAnalysisControls();
+  updateAnalysisWindow();
+  drawCharts();
   updateLocationHeading();
   updateSidebarAction();
   document.getElementById('fcSavedBtn').hidden = !location?.monitoring_enabled;
@@ -329,6 +334,8 @@ document.getElementById('rioTimeZone')?.addEventListener('change', e => {
   renderRioForecast();
   if (!forecastData) renderNowStations(_forecastValidation);
   if (typeof fcRefreshTimeLabels === 'function') fcRefreshTimeLabels();
+  updateAnalysisWindow();
+  drawCharts();
   if (typeof bfRefreshTimeLabels === 'function') bfRefreshTimeLabels();
   if (typeof bfRenderPressureCharts === 'function' && !forecastData) bfRaceSelectionChanged();
 });
@@ -342,6 +349,11 @@ let hoverIndex      = null;
 let querySource     = "point";  // "point" | "expedition"
 let expeditionTrack = null;     // Leaflet polyline for expedition mode
 let latestStationSeries = [];
+let currentAnalysis = null;
+let analysisStationId = null;
+let stationAnalysisSeries = [];
+let loadedAnalysisHours = null;
+const analysisStationNames = new Map();
 const modelColorMap = new Map();
 
 // ── tooltip ──────────────────────────────────────────────────────────────────
@@ -456,7 +468,10 @@ function populateModelToggles(series, winner, runTimes) {
 // ── chart drawing ────────────────────────────────────────────────────────────
 function setupCanvas(canvas, cssH) {
   const dpr  = window.devicePixelRatio || 1;
-  const cssW = Math.max(300, Math.floor(canvas.parentElement.getBoundingClientRect().width - 28));
+  const parent = canvas.parentElement;
+  const style = window.getComputedStyle(parent);
+  const padding = Number.parseFloat(style.paddingLeft) + Number.parseFloat(style.paddingRight);
+  const cssW = Math.max(120, Math.floor(parent.clientWidth - (Number.isFinite(padding) ? padding : 0)));
   canvas.width        = cssW * dpr;
   canvas.height       = cssH * dpr;
   canvas.style.width  = cssW + "px";
@@ -465,6 +480,12 @@ function setupCanvas(canvas, cssH) {
   ctx.scale(dpr, dpr);
   ctx.clearRect(0, 0, cssW, cssH);
   return { ctx, cssW, cssH };
+}
+
+function analysisTickIndices(count, width) {
+  const ticks = Math.min(count, Math.max(2, Math.floor(width / 100)));
+  if (ticks <= 1) return [0];
+  return Array.from({length: ticks}, (_, index) => Math.round(index * (count - 1) / (ticks - 1)));
 }
 
 function drawLineChart(canvas, cssH, obsVals, modelLines, times, { minY, maxY, yTicks, yLabel }) {
@@ -503,14 +524,12 @@ function drawLineChart(canvas, cssH, obsVals, modelLines, times, { minY, maxY, y
   ctx.stroke();
 
   // x-axis time ticks + labels
-  const labelEvery = Math.max(1, Math.floor(n / 8));
-  times.forEach((iso, i) => {
-    if (i % labelEvery !== 0 && i !== n - 1) return;
+  analysisTickIndices(n, W).forEach(i => {
+    const iso = times[i];
     const x = xAt(i);
     ctx.strokeStyle = "#e2e8f0"; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.moveTo(x, pad.top + H); ctx.lineTo(x, pad.top + H + 4); ctx.stroke();
-    const t = new Date(iso);
-    const label = `${String(t.getUTCDate()).padStart(2,"0")}/${String(t.getUTCMonth()+1).padStart(2,"0")} ${String(t.getUTCHours()).padStart(2,"0")}:00`;
+    const label = appTime.format(iso);
     ctx.fillStyle = "#64748b"; ctx.textAlign = "center";
     ctx.fillText(label, x, pad.top + H + 14);
   });
@@ -529,6 +548,13 @@ function drawLineChart(canvas, cssH, obsVals, modelLines, times, { minY, maxY, y
       else          { ctx.lineTo(x, y); }
     });
     ctx.stroke();
+    ctx.fillStyle = color;
+    vals.forEach((value, i) => {
+      if (value == null || vals[i - 1] != null || vals[i + 1] != null) return;
+      ctx.beginPath();
+      ctx.arc(xAt(i), yAt(Math.max(minY, Math.min(maxY, value))), 2.4, 0, Math.PI * 2);
+      ctx.fill();
+    });
   }
 
   // model lines (thinner, drawn first so obs is on top)
@@ -592,14 +618,12 @@ function drawScatterChart(canvas, cssH, obsVals, modelLines, times, { minY, maxY
   ctx.stroke();
 
   // x-axis time ticks + labels
-  const labelEvery = Math.max(1, Math.floor(n / 8));
-  times.forEach((iso, i) => {
-    if (i % labelEvery !== 0 && i !== n - 1) return;
+  analysisTickIndices(n, W).forEach(i => {
+    const iso = times[i];
     const x = xAt(i);
     ctx.strokeStyle = "#e2e8f0"; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.moveTo(x, pad.top + H); ctx.lineTo(x, pad.top + H + 4); ctx.stroke();
-    const t = new Date(iso);
-    const label = `${String(t.getUTCDate()).padStart(2,"0")}/${String(t.getUTCMonth()+1).padStart(2,"0")} ${String(t.getUTCHours()).padStart(2,"0")}:00`;
+    const label = appTime.format(iso);
     ctx.fillStyle = "#64748b"; ctx.textAlign = "center";
     ctx.fillText(label, x, pad.top + H + 14);
   });
@@ -651,35 +675,173 @@ function drawRunDiamonds(ctx, lines, xAt, yAt) {
   }
 }
 
-function updateChartStatus() {
-  if (!latestSeries.length) return;
-  if (querySource === "expedition") { chartStatus.textContent = ""; chartStatus.className = "chart-status"; return; }
-  const pts = latestSeries[0].points;
-  const obsVals = pts.map(p => p.obs_ws_ms);
-  const hasObs = obsVals.some(v => v != null);
+function currentAnalysisSeries() {
+  return analysisStationId ? stationAnalysisSeries : latestSeries;
+}
 
-  if (!hasObs) {
-    chartStatus.textContent = "No observation data in window — check live sources.";
-    chartStatus.className = "chart-status warn";
+function analysisStationLabel(id) {
+  return analysisStationNames.get(id) || id;
+}
+
+function refreshAnalysisControls() {
+  if (!analysisStationSelect) return;
+  const stations = new Set(latestStationSeries.map(station => station.station_id));
+  if (analysisStationId) stations.add(analysisStationId);
+  analysisStationSelect.replaceChildren(
+    new Option('Forecast pin', 'pin'),
+    new Option('All observation stations', 'obs'),
+    ...Array.from(stations, id => new Option(analysisStationLabel(id), `station:${id}`)),
+  );
+  analysisStationSelect.value = analysisStationId ? `station:${analysisStationId}` : analysisMode;
+  document.querySelectorAll('input[name="analysisMode"]').forEach(radio => {
+    radio.checked = !analysisStationId && radio.value === analysisMode;
+  });
+}
+
+function updateAnalysisWindow() {
+  const valid = currentAnalysis?.window_start_utc && currentAnalysis?.window_end_utc;
+  const samples = querySource === 'expedition' && currentAnalysis?.n_samples != null
+    ? ` · ${currentAnalysis.n_samples} log samples` : '';
+  windowInfo.textContent = valid
+    ? `${appTime.format(currentAnalysis.window_start_utc)} → ${appTime.format(currentAnalysis.window_end_utc)} · ${appTime.label()}${samples}`
+    : 'No analysis loaded';
+  document.querySelectorAll('#tab-validation .chart-tz').forEach(label => label.textContent = appTime.label());
+  refreshAnalysisHistoryControls();
+}
+
+function refreshAnalysisHistoryControls() {
+  const hours = Number(hoursBackInput.value);
+  const preset = [24, 48, 72].includes(hours) ? String(hours) : 'custom';
+  const custom = document.getElementById('analysisCustomHours');
+  if (analysisHistoryPreset) {
+    analysisHistoryPreset.value = preset;
+    if (custom) custom.hidden = preset !== 'custom';
+  }
+  const status = document.getElementById('analysisHistoryStatus');
+  if (status) status.textContent = loadedAnalysisHours && hours !== loadedAnalysisHours
+    ? 'Run analysis to apply this history length.' : '';
+}
+
+function stationAnalysisChartSeries(station, models) {
+  if (!station) return [];
+  return models.map(model => ({
+    ...model,
+    points: station.points.map(point => ({
+      time_utc: point.time_utc,
+      obs_ws_ms: point.obs_ws_ms,
+      obs_wd_deg: point.obs_wd_deg,
+      model_ws_ms_obs: point[model.model_id],
+      model_wd_deg_obs: point.model_wd_deg?.[model.model_id],
+      model_run_time_utc_obs: point.model_run_time_utc?.[model.model_id],
+    })),
+  }));
+}
+
+function stationAnalysisMetrics(series) {
+  let n = 0, speedSum = 0, speedSquared = 0, vectorSquared = 0;
+  for (const point of series.points) {
+    const {obs_ws_ms: obs, obs_wd_deg: obsDir, model_ws_ms_obs: model, model_wd_deg_obs: modelDir} = point;
+    if (![obs, obsDir, model, modelDir].every(Number.isFinite)) continue;
+    const deviation = model - obs;
+    const angle = (modelDir - obsDir) * Math.PI / 180;
+    n += 1;
+    speedSum += deviation;
+    speedSquared += deviation ** 2;
+    vectorSquared += (model * Math.cos(angle) - obs) ** 2 + (model * Math.sin(angle)) ** 2;
+  }
+  return {
+    model_id: series.model_id,
+    n_samples: n,
+    vector_rmse_uv: n ? Math.sqrt(vectorSquared / n) : null,
+    rmse_ws: n ? Math.sqrt(speedSquared / n) : null,
+    bias_ws: n ? speedSum / n : null,
+    status: series.comparison_only ? 'Comparison only' : n ? 'Matched hours' : 'No matched hours',
+  };
+}
+
+function renderAnalysisRanking() {
+  rankingBody.replaceChildren();
+  const note = document.getElementById('analysisRankingNote');
+  if (note) note.textContent = analysisStationId
+    ? 'Hourly wind pairs at this station. Each model shows its own sample count.'
+    : 'Validation ranking across observation stations in the loaded period.';
+  if (!currentAnalysis) return;
+  const byModel = new Map(latestSeries.map(series => [series.model_id, series]));
+  const rows = analysisStationId
+    ? stationAnalysisSeries.map(stationAnalysisMetrics).sort((a, b) => (a.vector_rmse_uv ?? Infinity) - (b.vector_rmse_uv ?? Infinity))
+    : currentAnalysis.models || [];
+  for (const row of rows) {
+    const series = byModel.get(row.model_id);
+    const label = series?.comparison_only ? comparisonSeriesLabel(series) : row.model_id;
+    const rankingStatus = row.status === 'comparison_only' ? 'Comparison only' : row.status;
+    const isWinner = !analysisStationId && row.model_id === currentAnalysis.winner_model_id;
+    const badge = row.status === 'ok' || (analysisStationId && row.n_samples) ? 'badge-ok'
+      : row.status === 'excluded' ? 'badge-excl' : 'badge-insuf';
+    const reason = (row.reasons || []).join(', ');
+    const run = !analysisStationId && row.run_time_utc ? `title="Run: ${fmtUTC(row.run_time_utc)}"` : '';
+    const tr = document.createElement('tr');
+    if (isWinner) tr.className = 'winner-row';
+    tr.innerHTML = `
+      <td class="model-cell ${isWinner ? 'winner-cell' : ''}" ${run}>${fcEscape(label)}${isWinner ? ' ★' : ''}</td>
+      <td>${fmt2(row.vector_rmse_uv)}</td>
+      <td>${fmt2(row.rmse_ws)}</td>
+      <td>${fmt2(row.bias_ws)}</td>
+      <td>${row.n_samples}</td>
+      <td><span class="badge ${badge}" title="${fcEscape(reason)}">${fcEscape(rankingStatus)}</span></td>
+    `;
+    rankingBody.appendChild(tr);
+  }
+}
+
+function updateAnalysisStationSeries() {
+  const station = latestStationSeries.find(item => item.station_id === analysisStationId);
+  stationAnalysisSeries = stationAnalysisChartSeries(station, latestSeries);
+}
+
+function setAnalysisContext(mode, stationId = null) {
+  analysisMode = mode;
+  analysisStationId = stationId;
+  hoverIndex = null;
+  tooltip.style.display = 'none';
+  updateAnalysisStationSeries();
+  refreshAnalysisControls();
+  renderAnalysisRanking();
+  drawCharts();
+}
+
+function selectAnalysisStation(stationId, label) {
+  if (!stationId) return;
+  if (label) analysisStationNames.set(stationId, label);
+  setAnalysisContext('obs', stationId);
+}
+
+function updateChartStatus(series) {
+  if (querySource === 'expedition') { chartStatus.textContent = ''; chartStatus.className = 'chart-status'; return; }
+  const points = series[0]?.points || [];
+  const lastObservation = points.findLast(point => Number.isFinite(point.obs_ws_ms) || Number.isFinite(point.obs_wd_deg));
+  if (!points.length) {
+    chartStatus.textContent = analysisStationId ? 'Run analysis to load history for this station.' : 'Run analysis to load observations and archived forecasts.';
+    chartStatus.className = 'chart-status';
     return;
   }
-
-  const lastObsIdx = obsVals.reduce((best, v, i) => (v != null ? i : best), -1);
-  if (lastObsIdx >= 0) {
-    const lastObsTime = new Date(pts[lastObsIdx].time_utc);
-    const ageH = (Date.now() - lastObsTime.getTime()) / 3_600_000;
-    if (ageH > 6) {
-      chartStatus.textContent = `Observations end ${ageH.toFixed(1)}h ago — NCEI ISD data has 24–72h publication delay.`;
-      chartStatus.className = "chart-status warn";
-      return;
-    }
+  if (!lastObservation) {
+    chartStatus.textContent = 'No observations in the loaded period.';
+    chartStatus.className = 'chart-status warn';
+    return;
   }
-  chartStatus.textContent = "";
-  chartStatus.className = "chart-status";
+  if (analysisStationId && !series.some(model => selectedModels.has(model.model_id) &&
+    model.points.some(point => Number.isFinite(point.model_ws_ms_obs) || Number.isFinite(point.model_wd_deg_obs)))) {
+    chartStatus.textContent = 'No enabled model has a forecast at this station for the loaded period. Select a model to check its coverage.';
+    chartStatus.className = 'chart-status warn';
+    return;
+  }
+  const age = (Date.now() - appTime.parse(lastObservation.time_utc).getTime()) / 3_600_000;
+  chartStatus.textContent = age > 6 ? `Latest available observation was ${age.toFixed(1)} hours ago.` : '';
+  chartStatus.className = age > 6 ? 'chart-status warn' : 'chart-status';
 }
 
 function analysisRunTime(point) {
-  return analysisMode === "pin" ? point.model_run_time_utc : point.model_run_time_utc_obs;
+  return analysisMode === 'pin' ? point.model_run_time_utc : point.model_run_time_utc_obs;
 }
 
 function analysisChartLine(series, vals, markers = false) {
@@ -688,86 +850,56 @@ function analysisChartLine(series, vals, markers = false) {
 }
 
 function drawCharts() {
-  if (!latestSeries.length) return;
-  updateChartStatus();
-
-  const wsField  = analysisMode === "pin" ? "model_ws_ms"  : "model_ws_ms_obs";
-  const wdField  = analysisMode === "pin" ? "model_wd_deg" : "model_wd_deg_obs";
-  const times    = latestSeries[0].points.map(p => p.time_utc);
-  const MS_TO_KT = 1.94384;
-
-  if (errorMode) {
-    document.getElementById("speedLabel").textContent = "Speed error (kt)";
-    document.getElementById("dirLabel").textContent   = "Dir error (°)";
-
-    const speedErrLines = [], dirErrLines = [];
-    for (const s of latestSeries) {
-      if (!selectedModels.has(s.model_id)) continue;
-      const speedErrors = s.points.map(p => p.obs_ws_ms != null && p[wsField] != null
-        ? (p[wsField] - p.obs_ws_ms) * MS_TO_KT : null);
-      const directionErrors = s.points.map(p => {
-        const obs = p.obs_wd_deg, mod = p[wdField];
-        if (obs == null || mod == null) return null;
-        const diff = Math.abs(obs - mod) % 360;
-        return diff > 180 ? 360 - diff : diff;
-      });
-      speedErrLines.push(analysisChartLine(s, speedErrors, s.comparison_only));
-      dirErrLines.push(analysisChartLine(s, directionErrors, s.comparison_only));
-    }
-
-    // symmetric speed error axis
-    const allErr = speedErrLines.flatMap(l => l.vals).filter(v => v != null);
-    const absMax = allErr.length ? Math.max(Math.abs(Math.min(...allErr)), Math.abs(Math.max(...allErr))) : 5;
-    const bound  = Math.max(absMax * 1.2, 2);
-    const errStep = bound <= 5 ? 1 : bound <= 15 ? 2 : bound <= 30 ? 5 : 10;
-    const errTicks = [];
-    for (let v = -Math.ceil(bound / errStep) * errStep; v <= bound + errStep * 0.4; v += errStep) errTicks.push(+v.toFixed(6));
-
-    drawLineChart(timePlot, 170, [], speedErrLines, times, {
-      minY: errTicks[0], maxY: errTicks[errTicks.length - 1],
-      yTicks: errTicks,
-      yLabel: v => (v > 0 ? "+" : "") + v.toFixed(0),
-    });
-
-    drawLineChart(dirPlot, 130, [], dirErrLines, times, {
-      minY: 0, maxY: 180,
-      yTicks: [0, 45, 90, 135, 180],
-      yLabel: v => v + "°",
-    });
-  } else {
-    document.getElementById("speedLabel").textContent = "Wind speed (kt)";
-    document.getElementById("dirLabel").textContent   = "Wind direction (°)";
-
-    const obsWs = latestSeries[0].points.map(p => p.obs_ws_ms  != null ? p.obs_ws_ms  * MS_TO_KT : null);
-    const obsWd = latestSeries[0].points.map(p => p.obs_wd_deg);
-
-    const speedLines = [], dirLines = [];
-    for (const s of latestSeries) {
-      if (!selectedModels.has(s.model_id)) continue;
-      speedLines.push(analysisChartLine(s, s.points.map(p => p[wsField] != null ? p[wsField] * MS_TO_KT : null), s.comparison_only));
-      dirLines.push(analysisChartLine(s, s.points.map(p => p[wdField])));
-    }
-
-    const allWs  = [...obsWs, ...speedLines.flatMap(l => l.vals)].filter(v => v != null);
-    const rawMax = allWs.length ? Math.max(...allWs) : 20;
-    const wsMax  = Math.max(rawMax * 1.2, 5);
-    const step   = wsMax <= 10 ? 2 : wsMax <= 25 ? 5 : 10;
-    const wsTicks = [];
-    for (let v = 0; v <= wsMax + step * 0.5; v += step) wsTicks.push(v);
-
-    drawLineChart(timePlot, 170, obsWs, speedLines, times, {
-      minY: 0, maxY: wsTicks[wsTicks.length - 1],
-      yTicks: wsTicks,
-      yLabel: v => v.toFixed(0),
-    });
-
-    const compassLabel = v => ({ 0: "N", 90: "E", 180: "S", 270: "W", 360: "N" }[v] ?? v + "°");
-    drawScatterChart(dirPlot, 130, obsWd, dirLines, times, {
-      minY: 0, maxY: 360,
-      yTicks: [0, 90, 180, 270, 360],
-      yLabel: compassLabel,
-    });
+  const series = currentAnalysisSeries();
+  const title = document.getElementById('analysisChartTitle');
+  if (title) title.textContent = analysisStationId ? `Observed vs Forecast · ${analysisStationLabel(analysisStationId)}`
+    : querySource === 'expedition' ? 'Expedition measurements vs forecast' : 'Observed vs Forecast';
+  const points = series[0]?.points || [];
+  if (!points.length) {
+    for (const canvas of [timePlot, dirPlot]) canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
+    if (!runBtn.disabled && (!currentAnalysis || analysisStationId)) updateChartStatus(series);
+    return;
   }
+  if (!runBtn.disabled) updateChartStatus(series);
+
+  const wsField = analysisMode === 'pin' ? 'model_ws_ms' : 'model_ws_ms_obs';
+  const wdField = analysisMode === 'pin' ? 'model_wd_deg' : 'model_wd_deg_obs';
+  const times = points.map(point => point.time_utc);
+  const toKnots = value => Number.isFinite(value) ? value * MS_TO_KT : null;
+  const speedLabel = document.getElementById('speedLabel');
+  const dirLabel = document.getElementById('dirLabel');
+  speedLabel.textContent = errorMode ? 'Wind speed error (kt)' : 'Wind speed (kt)';
+  dirLabel.textContent = errorMode ? 'Wind direction error (°)' : 'Wind direction (°)';
+
+  const speedLines = [], directionLines = [];
+  for (const model of series) {
+    if (!selectedModels.has(model.model_id)) continue;
+    const speed = model.points.map(point => {
+      if (!errorMode) return toKnots(point[wsField]);
+      return Number.isFinite(point[wsField]) && Number.isFinite(point.obs_ws_ms)
+        ? toKnots(point[wsField] - point.obs_ws_ms) : null;
+    });
+    const direction = model.points.map(point => errorMode
+      ? fcDirectionShift(point.obs_wd_deg, point[wdField]) : point[wdField]);
+    speedLines.push(analysisChartLine(model, speed, model.comparison_only));
+    directionLines.push(analysisChartLine(model, direction, model.comparison_only));
+  }
+  const obsSpeed = errorMode ? [] : points.map(point => toKnots(point.obs_ws_ms));
+  const obsDirection = errorMode ? [] : points.map(point => point.obs_wd_deg);
+  const speeds = [...obsSpeed, ...speedLines.flatMap(line => line.vals)].filter(Number.isFinite);
+  const speedMax = speeds.length ? Math.max(...speeds.map(Math.abs)) : 5;
+  const step = speedMax <= 9 ? 2 : speedMax <= 22 ? 5 : 10;
+  const maxY = Math.max(step, Math.ceil(speedMax * 1.1 / step) * step);
+  const minY = errorMode ? -maxY : 0;
+  const ticks = Array.from({length: (maxY - minY) / step + 1}, (_, i) => minY + i * step);
+  const signed = value => `${errorMode && value > 0 ? '+' : ''}${value}`;
+  drawLineChart(timePlot, 208, obsSpeed, speedLines, times, {minY, maxY, yTicks: ticks, yLabel: signed});
+
+  const compass = value => ({0: 'N', 90: 'E', 180: 'S', 270: 'W', 360: 'N'}[value]);
+  const directionAxis = errorMode
+    ? {minY: -180, maxY: 180, yTicks: [-180, -90, 0, 90, 180], yLabel: value => `${signed(value)}°`}
+    : {minY: 0, maxY: 360, yTicks: [0, 90, 180, 270, 360], yLabel: compass};
+  drawScatterChart(dirPlot, 168, obsDirection, directionLines, times, directionAxis);
 }
 
 // ── utility ──────────────────────────────────────────────────────────────────
@@ -856,9 +988,9 @@ function renderValidationResult(data, {loadForecast = true, updateNow = true} = 
   data = {observation_points:[],source_provenance:[],stations_used:[],models:[],...data};
   chartStatus.textContent = '';
   rankingBody.replaceChildren(); stationsList.replaceChildren(); modelToggles.replaceChildren();
-  // ── window info ──
-  windowInfo.textContent =
-    `${fmtUTC(data.window_start_utc)} → ${fmtUTC(data.window_end_utc)}`;
+  currentAnalysis = data;
+  loadedAnalysisHours = (appTime.parse(data.window_end_utc) - appTime.parse(data.window_start_utc)) / 3_600_000;
+  updateAnalysisWindow();
 
   // ── meta block ──
   const obsCount  = data.observation_points.length;
@@ -884,32 +1016,10 @@ function renderValidationResult(data, {loadForecast = true, updateNow = true} = 
   `;
   appendObservationCredits(metaBlock, data.observation_points);
 
-  // ── ranking table ──
-  const seriesById = new Map((data.time_series || []).map(series => [series.model_id, series]));
-  data.models.forEach((row) => {
-    const series = seriesById.get(row.model_id);
-    const label = series?.comparison_only ? comparisonSeriesLabel(series) : row.model_id;
-    const status = row.status === 'comparison_only' ? 'Comparison only' : row.status;
-    const tr = document.createElement("tr");
-    if (row.model_id === data.winner_model_id) tr.className = "winner-row";
-    const isWinner = row.model_id === data.winner_model_id;
-    const badgeCls = row.status === "ok" ? "badge-ok" : row.status === "excluded" ? "badge-excl" : "badge-insuf";
-    const note = (row.reasons || []).join(", ");
-    const runTip = row.run_time_utc ? `title="Run: ${fmtUTC(row.run_time_utc)}"` : "";
-    tr.innerHTML = `
-      <td class="model-cell ${isWinner ? "winner-cell" : ""}" ${runTip}>${fcEscape(label)}${isWinner ? " ★" : ""}</td>
-      <td>${fmt2(row.vector_rmse_uv)}</td>
-      <td>${fmt2(row.rmse_ws)}</td>
-      <td>${fmt2(row.bias_ws)}</td>
-      <td>${row.n_samples}</td>
-      <td><span class="badge ${badgeCls}" title="${fcEscape(note)}">${fcEscape(status)}</span></td>
-    `;
-    rankingBody.appendChild(tr);
-  });
-
   // ── stations list ──
   stationLayer.clearLayers();
   data.stations_used.forEach((s) => {
+    if (s.name) analysisStationNames.set(s.station_id, s.name);
     const li = document.createElement("li");
     li.className = "station-item";
     li.innerHTML = `
@@ -921,7 +1031,19 @@ function renderValidationResult(data, {loadForecast = true, updateNow = true} = 
     `;
     stationsList.appendChild(li);
     li.style.cursor = 'pointer';
-    li.addEventListener('click', () => renderStationEvidence(s.station_id));
+    li.tabIndex = 0;
+    li.setAttribute('role', 'button');
+    const selectStation = () => {
+      selectAnalysisStation(s.station_id);
+      analysisStationSelect?.focus();
+    };
+    li.addEventListener('click', selectStation);
+    li.addEventListener('keydown', event => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        selectStation();
+      }
+    });
     L.circleMarker([s.lat, s.lon], {
       radius: 4, color: "#475569", fillColor: "#94a3b8", fillOpacity: 0.7,
     })
@@ -953,7 +1075,7 @@ function renderValidationResult(data, {loadForecast = true, updateNow = true} = 
   const runTimes = {};
   (data.models || []).forEach(m => { if (m.run_time_utc) runTimes[m.model_id] = m.run_time_utc; });
   populateModelToggles(latestSeries, data.winner_model_id, runTimes);
-  drawCharts();
+  setAnalysisContext(analysisMode, analysisStationId);
 
   // Pass params to forecast tab and pre-load forecast + ensemble in background
   const winnerRow = (data.models || []).find(m => m.model_id === data.winner_model_id);
@@ -970,82 +1092,42 @@ function renderValidationResult(data, {loadForecast = true, updateNow = true} = 
   if (loadForecast && typeof window.loadForecast === 'function') window.loadForecast();
 }
 
-function renderStationEvidence(stationId) {
-  const series = latestStationSeries.find(s => s.station_id === stationId);
-  const panel = document.getElementById('stationEvidence');
-  const canvas = document.getElementById('stationTimePlot');
-  if (!series || !panel || !canvas) return;
-  panel.style.display = '';
-  document.getElementById('stationEvidenceTitle').textContent = `Station evidence · ${stationId}`;
-  const times = series.points.map(p => p.time_utc);
-  const lines = [...selectedModels].map(id => ({
-    vals: series.points.map(p => p[id] != null ? p[id] * 1.94384 : null),
-    color: getModelColor(id),
-    markers: latestSeries.some(model => model.model_id === id && model.comparison_only),
-  }));
-  const values = [...series.points.map(p => p.obs_ws_ms).filter(v => v != null), ...lines.flatMap(l => l.vals).filter(v => v != null)].map(v => v * (v > 30 ? 1 : 1));
-  const max = Math.max(10, ...(values.length ? values : [10]));
-  const bound = Math.ceil(max / 5) * 5;
-  drawLineChart(canvas, 280, series.points.map(p => p.obs_ws_ms != null ? p.obs_ws_ms * 1.94384 : null), lines, times, { minY: 0, maxY: bound, yTicks: Array.from({length: bound / 5 + 1}, (_,i) => i * 5), yLabel: v => `${v}` });
-  panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-}
-
 // ── chart hover (crosshair + tooltip) ────────────────────────────────────────
 const PAD_LEFT = 42, PAD_RIGHT = 10;
 
 function onChartMouseMove(e) {
-  if (!latestSeries.length) return;
-  const n = latestSeries[0].points.length;
+  const series = currentAnalysisSeries();
+  const n = series[0]?.points.length || 0;
   if (n === 0) return;
 
   const rect = e.currentTarget.getBoundingClientRect();
-  const W    = rect.width - PAD_LEFT - PAD_RIGHT;
+  const W = rect.width - PAD_LEFT - PAD_RIGHT;
   if (W <= 0) return;
-
-  const x    = e.clientX - rect.left;
+  const x = e.clientX - rect.left;
   const frac = Math.max(0, Math.min(1, (x - PAD_LEFT) / W));
-  const idx  = Math.round(frac * (n - 1));
-
-  const MS_TO_KT = 1.94384;
-  const wsField  = analysisMode === "pin" ? "model_ws_ms"  : "model_ws_ms_obs";
-  const wdField  = analysisMode === "pin" ? "model_wd_deg" : "model_wd_deg_obs";
-  const pt = latestSeries[0].points[idx];
-  const t  = new Date(pt.time_utc);
-  const ts = `${String(t.getUTCDate()).padStart(2,"0")}/${String(t.getUTCMonth()+1).padStart(2,"0")} ${String(t.getUTCHours()).padStart(2,"0")}:${String(t.getUTCMinutes()).padStart(2,"0")} UTC`;
-
-  let html = `<b style="color:#94a3b8">${ts}</b>`;
-  if (errorMode) {
-    html += `<span style="color:#94a3b8;font-size:10px"> (model − obs)</span>`;
-    for (const s of latestSeries) {
-      if (!selectedModels.has(s.model_id)) continue;
-      const p = s.points[idx];
-      const obsWs = p.obs_ws_ms, modWs = p[wsField];
-      if (obsWs == null || modWs == null) continue;
-      const errWs = (modWs - obsWs) * MS_TO_KT;
-      let errWd = null;
-      if (p.obs_wd_deg != null && p[wdField] != null) {
-        const diff = Math.abs(p.obs_wd_deg - p[wdField]) % 360;
-        errWd = diff > 180 ? 360 - diff : diff;
-      }
-      html += `<br><span style="color:${getModelColor(s.model_id)}">${s.model_id}: ${errWs > 0 ? "+" : ""}${errWs.toFixed(1)} kt`;
-      if (errWd != null) html += ` &nbsp;${errWd.toFixed(0)}°`;
-      html += `${analysisRunTooltip(p)}</span>`;
-    }
-  } else {
-    if (pt.obs_ws_ms != null) {
-      html += `<br><span style="color:#4ade80">Obs: ${(pt.obs_ws_ms * MS_TO_KT).toFixed(1)} kt`;
-      if (pt.obs_wd_deg != null) html += ` &nbsp;${pt.obs_wd_deg.toFixed(0)}°`;
-      html += `</span>`;
-    }
-    for (const s of latestSeries) {
-      if (!selectedModels.has(s.model_id)) continue;
-      const p = s.points[idx];
-      const ws = p[wsField], wd = p[wdField];
-      if (ws == null) continue;
-      html += `<br><span style="color:${getModelColor(s.model_id)}">${s.model_id}: ${(ws * MS_TO_KT).toFixed(1)} kt`;
-      if (wd != null) html += ` &nbsp;${wd.toFixed(0)}°`;
-      html += `${analysisRunTooltip(p)}</span>`;
-    }
+  const idx = Math.round(frac * (n - 1));
+  const wsField = analysisMode === 'pin' ? 'model_ws_ms' : 'model_ws_ms_obs';
+  const wdField = analysisMode === 'pin' ? 'model_wd_deg' : 'model_wd_deg_obs';
+  const point = series[0].points[idx];
+  const signed = value => errorMode && value > 0 ? '+' : '';
+  const formatWind = (speed, direction) => [
+    Number.isFinite(speed) ? `${signed(speed)}${(speed * MS_TO_KT).toFixed(1)} kt` : '',
+    Number.isFinite(direction) ? `${signed(direction)}${direction.toFixed(0)}°` : '',
+  ].filter(Boolean).join(' · ');
+  const obs = formatWind(point.obs_ws_ms, point.obs_wd_deg);
+  let html = `<b style="color:#94a3b8">${appTime.format(point.time_utc)} · ${appTime.label()}</b>`;
+  if (errorMode) html += '<span style="color:#94a3b8;font-size:10px"> · model − observation</span>';
+  else if (obs) html += `<br><span style="color:#4ade80">Obs: ${obs}</span>`;
+  for (const model of series) {
+    if (!selectedModels.has(model.model_id)) continue;
+    const point = model.points[idx];
+    if (!point) continue;
+    const speed = errorMode
+      ? (Number.isFinite(point[wsField]) && Number.isFinite(point.obs_ws_ms) ? point[wsField] - point.obs_ws_ms : null)
+      : point[wsField];
+    const direction = errorMode ? fcDirectionShift(point.obs_wd_deg, point[wdField]) : point[wdField];
+    const value = formatWind(speed, direction);
+    if (value) html += `<br><span style="color:${getModelColor(model.model_id)}">${fcEscape(model.model_id)}: ${value}${analysisRunTooltip(point)}</span>`;
   }
 
   tooltip.innerHTML = html;
@@ -1077,10 +1159,32 @@ function onChartMouseLeave() {
 // ── event listeners ──────────────────────────────────────────────────────────
 document.querySelectorAll('input[name="analysisMode"]').forEach((radio) => {
   radio.addEventListener("change", () => {
-    analysisMode = radio.value;
-    drawCharts();
+    setAnalysisContext(radio.value);
   });
 });
+
+analysisStationSelect?.addEventListener('change', event => {
+  const selected = event.target.value;
+  if (selected.startsWith('station:')) selectAnalysisStation(selected.slice('station:'.length));
+  else setAnalysisContext(selected);
+});
+analysisHistoryPreset?.addEventListener('change', event => {
+  const custom = document.getElementById('analysisCustomHours');
+  if (event.target.value === 'custom') {
+    if (custom) custom.hidden = false;
+    hoursBackInput.focus();
+    return;
+  }
+  hoursBackInput.value = event.target.value;
+  refreshAnalysisHistoryControls();
+});
+hoursBackInput.addEventListener('input', () => {
+  const hours = Number(hoursBackInput.value);
+  const status = document.getElementById('analysisHistoryStatus');
+  if (status) status.textContent = loadedAnalysisHours && hours !== loadedAnalysisHours
+    ? 'Run analysis to apply this history length.' : '';
+});
+hoursBackInput.addEventListener('change', refreshAnalysisHistoryControls);
 
 document.getElementById("errorModeToggle").addEventListener("change", (e) => {
   errorMode = e.target.checked;
@@ -1103,7 +1207,10 @@ document.querySelectorAll('input[name="querySource"]').forEach((radio) => {
     }
     document.getElementById("pointInputs").style.display        = isExp ? "none" : "";
     document.getElementById("expeditionInputs").style.display   = isExp ? ""     : "none";
-    document.getElementById("analysisModeWrap").style.display   = isExp ? "none" : "";
+    const analysisModes = document.getElementById('analysisModeWrap');
+    if (analysisModes) analysisModes.hidden = isExp;
+    const stationField = document.getElementById('analysisStationField');
+    if (stationField) stationField.hidden = isExp;
     updateSidebarAction();
   });
 });
@@ -1203,9 +1310,9 @@ async function runExpeditionValidation() {
   }
   chartStatus.textContent = "";
 
-  // ── window info ──
-  windowInfo.textContent =
-    `${fmtUTC(data.window_start_utc)} → ${fmtUTC(data.window_end_utc)} · ${data.n_samples} log samples`;
+  currentAnalysis = data;
+  loadedAnalysisHours = null;
+  updateAnalysisWindow();
 
   // ── meta block ──
   metaBlock.innerHTML = `
@@ -1215,24 +1322,6 @@ async function runExpeditionValidation() {
       <span class="meta-label">Samples:</span> ${data.n_samples} @ ${intervalMin} min
     </div>
   `;
-
-  // ── ranking table ──
-  data.models.forEach((row) => {
-    const tr = document.createElement("tr");
-    if (row.model_id === data.winner_model_id) tr.className = "winner-row";
-    const isWinner = row.model_id === data.winner_model_id;
-    const badgeCls = row.status === "ok" ? "badge-ok" : row.status === "excluded" ? "badge-excl" : "badge-insuf";
-    const note = (row.reasons || []).join(", ");
-    tr.innerHTML = `
-      <td class="model-cell ${isWinner ? "winner-cell" : ""}">${row.model_id}${isWinner ? " ★" : ""}</td>
-      <td>${fmt2(row.vector_rmse_uv)}</td>
-      <td>${fmt2(row.rmse_ws)}</td>
-      <td>${fmt2(row.bias_ws)}</td>
-      <td>${row.n_samples}</td>
-      <td><span class="badge ${badgeCls}" title="${note}">${row.status}</span></td>
-    `;
-    rankingBody.appendChild(tr);
-  });
 
   // ── expedition track on map ──
   stationLayer.clearLayers();
@@ -1258,8 +1347,9 @@ async function runExpeditionValidation() {
   // ── charts ──
   latestSeries = data.time_series || [];
   modelColorMap.clear();
+  latestStationSeries = [];
   populateModelToggles(latestSeries, data.winner_model_id, {});
-  drawCharts();
+  setAnalysisContext('pin');
 
   // Pass winner + bias to the forecast tab and pre-load forecast + ensemble
   // (same behaviour as point validation; uses the sidebar lat/lon inputs)

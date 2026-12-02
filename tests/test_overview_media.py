@@ -69,8 +69,26 @@ def test_rio_satellite_crops_the_newest_dated_noaa_image(monkeypatch):
     monkeypatch.setattr(overview_media, "_rio_image", (0.0, None))
     monkeypatch.setattr(overview_media.httpx, "AsyncClient", lambda **_: original_client(transport=httpx.MockTransport(fake)))
     result = asyncio.run(overview_media.satellite_image("rio"))
-    with Image.open(BytesIO(result)) as image:
+    assert result.observation_time == datetime(2026, 11, 29, 14, 10, tzinfo=UTC)
+    with Image.open(BytesIO(result.content)) as image:
         assert image.size == (960, 576)
         assert all(abs(a - b) <= 3 for a, b in zip(image.getpixel((20, 20)), (85, 136, 187)))
     assert asyncio.run(overview_media.satellite_image("rio")) == result
     assert len(fetched) == 2
+
+
+def test_satellite_response_keeps_the_jpeg_and_exposes_only_known_observation_times(monkeypatch):
+    from app.main import overview_satellite
+
+    async def satellite_image(view):
+        return overview_media.SatelliteImage(b"jpeg", NOW if view == "rio" else None)
+
+    monkeypatch.setattr(overview_media, "satellite_image", satellite_image)
+    rio = asyncio.run(overview_satellite("rio"))
+    regional = asyncio.run(overview_satellite("regional"))
+
+    assert rio.body == regional.body == b"jpeg"
+    assert rio.media_type == regional.media_type == "image/jpeg"
+    assert rio.headers["X-Observation-Time"] == NOW.isoformat()
+    assert "X-Observation-Time" not in regional.headers
+    assert rio.headers["Cache-Control"] == regional.headers["Cache-Control"] == "public, max-age=120"

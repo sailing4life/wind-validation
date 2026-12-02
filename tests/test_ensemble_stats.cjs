@@ -42,22 +42,25 @@ test('Forecast and Briefing compare whole UTC hours, preserving native traces an
     document: {getElementById: id => ({id, style: {}, checked: true})},
     LIGHT_LAYOUT: {}, LIGHT_XAXIS: {}, LIGHT_YAXIS: () => ({}), modelColor: () => 'blue',
     bfGetCheckedModels: () => null, bfFilterHours: hours => hours, fcLocalPlot: capture,
+    overviewModelName: model => model.model_id,
   });
   vm.runInContext(source('timezone.js'), context);
   context.appTime.plot = capture;
   for (const name of ['computeEnsembleStats', 'ensembleWindTraces', 'forecastComparisonSeries',
-    'comparisonSeriesLabel', 'modelRunTransitions', 'forecastRunMarkers', 'comparisonWindTraces',
-    'renderEnsembleChart', 'renderEnsembleDirChart']) loadFunction(context, 'forecast.js', name);
+    'comparisonSeriesLabel', 'modelRunTransitions', 'forecastRunMarkers', 'forecastWindTraces',
+    'overviewComparisonTraces']) loadFunction(context, 'forecast.js', name);
   for (const name of ['renderBriefingEnsembleCharts', 'bfConfidenceAuto']) loadFunction(context, 'briefing.js', name);
 
-  context.renderEnsembleChart();
+  const overview = context.overviewComparisonTraces(models, models[0], 1, true);
+  graphs.set('overviewSpeed', overview.filter(trace => !trace.yaxis));
+  graphs.set('overviewDirection', overview.filter(trace => trace.yaxis === 'y2'));
   context.renderBriefingEnsembleCharts(true);
   const round = value => +value.toFixed(2);
-  for (const id of ['fcEnsembleChart', 'bfEnsembleChart']) {
+  for (const id of ['overviewSpeed', 'bfEnsembleChart']) {
     const traces = graphs.get(id);
     assert.ok(traces.find(trace => trace.name === 'wrf').x.includes('2026-11-30T09:30:00Z'));
-    assert.ok(traces.some(trace => trace.name.startsWith('archive')));
-    const mean = traces.find(trace => trace.name === 'Ensemble mean');
+    assert.ok(traces.some(trace => trace.name?.startsWith('archive')));
+    const mean = traces.find(trace => trace.name === (id === 'overviewSpeed' ? 'Model mean' : 'Ensemble mean'));
     assert.deepEqual(Array.from(mean.x), ['09', '10', '11'].map(h => `2026-11-30T${h}:00:00.000Z`));
     assert.deepEqual(Array.from(mean.y), [round(6 * MS_TO_KT), null, round(7 * MS_TO_KT)]);
     assert.deepEqual(Array.from(mean.customdata), [3, 1, 3]);
@@ -67,7 +70,7 @@ test('Forecast and Briefing compare whole UTC hours, preserving native traces an
   assert.match(context.bfConfidenceAuto().detail, /model sigma 3\.9 kn/);
 
   for (const [id, expectedWind] of [
-    ['fcEnsembleChart', [7.8, 9.7]], ['fcEnsembleDirChart', [180, 180]],
+    ['overviewSpeed', [7.8, 9.7]], ['overviewDirection', [180, 180]],
   ]) {
     const markers = graphs.get(id).filter(trace => trace.marker?.symbol === 'diamond');
     assert.deepEqual(Array.from(markers, trace => trace.legendgroup), ['ecmwf', 'archive']);
@@ -76,4 +79,22 @@ test('Forecast and Briefing compare whole UTC hours, preserving native traces an
     assert.deepEqual(Array.from(markers[0].customdata), ['2026-11-30 00:00 UTC', '2026-11-30 06:00 UTC']);
     assert.deepEqual(Array.from(markers[1].x), ['2026-11-30T09:00:00Z']);
   }
+});
+
+
+test('ICON-EPS direction ribbon stays continuous through north and preserves gaps', () => {
+  let result;
+  const context = vm.createContext({
+    _ensembleData: {twd: {times: ['01', '02', '03', '04'], p50: [355, 4, null, 8],
+      p10_dev: [-12, -10, null, -8], p25_dev: [-4, -2, null, -3],
+      p75_dev: [4, 2, null, 3], p90_dev: [12, 10, null, 8]}},
+    renderEpsRibbon: (...args) => { result = args; },
+  });
+  for (const name of ['epsDirectionDegrees', '_renderEpsTwdChart']) loadFunction(context, 'forecast.js', name);
+  context._renderEpsTwdChart();
+  assert.deepEqual(Array.from(result[3]), [355, 364, null, 368]);
+  assert.deepEqual(Array.from(result[2], values => Array.from(values)), [
+    [343, 354, null, 360], [351, 362, null, 365], [359, 366, null, 371], [367, 374, null, 376],
+  ]);
+  assert.equal(result[4], true);
 });

@@ -2,6 +2,7 @@
 
 import asyncio
 import re
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from time import monotonic
@@ -27,7 +28,15 @@ _RIO_SATELLITE_LOCK = asyncio.Lock()
 _radar_checked = 0.0
 _radar_frame: tuple[datetime, str] | None = None
 _images: dict[str, tuple[float, bytes]] = {}
-_rio_image: tuple[float, bytes | None] = (0.0, None)
+
+
+@dataclass(frozen=True)
+class SatelliteImage:
+    content: bytes
+    observation_time: datetime | None = None
+
+
+_rio_image: tuple[float, SatelliteImage | None] = (0.0, None)
 
 
 def _issued_frame(name: str) -> datetime | None:
@@ -141,7 +150,7 @@ def _rio_crop(source: bytes, stamp: datetime) -> bytes | None:
     return output.getvalue()
 
 
-async def _rio_satellite_image() -> bytes | None:
+async def _rio_satellite_image() -> SatelliteImage | None:
     global _rio_image
     async with _RIO_SATELLITE_LOCK:
         expires, image = _rio_image
@@ -157,14 +166,17 @@ async def _rio_satellite_image() -> bytes | None:
                     issued = datetime.strptime(stamp, "%Y%j%H%M").replace(tzinfo=UTC)
                     source = await _image_bytes(client, NOAA_IMAGE_ROOT + filename, b"\xff\xd8\xff", 9_000_000)
                     if source:
-                        image = await asyncio.to_thread(_rio_crop, source, issued)
+                        content = await asyncio.to_thread(_rio_crop, source, issued)
+                        if content:
+                            image = SatelliteImage(content, issued)
         except (httpx.HTTPError, ValueError, OSError):
             pass
         _rio_image = (monotonic() + (240 if image else 30), image)
         return image
 
 
-async def satellite_image(view: str = "regional") -> bytes | None:
+async def satellite_image(view: str = "regional") -> SatelliteImage | None:
     if view == "rio":
         return await _rio_satellite_image()
-    return await _provider_image(SATELLITE_URL, b"\xff\xd8\xff", 240)
+    content = await _provider_image(SATELLITE_URL, b"\xff\xd8\xff", 240)
+    return SatelliteImage(content) if content else None

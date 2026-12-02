@@ -9,7 +9,7 @@
     --workspace-width: min(calc(100% - 88px), 1280px);
   }
 
-  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
+  body { height: 100dvh; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
   body > header { padding: 0; z-index: 20; }
   .header-row {
     width: var(--workspace-width);
@@ -57,12 +57,13 @@
     text-overflow: ellipsis;
     max-width: 17ch;
   }
-  .workspace-header-controls .race-window-button {
+  .race-window-button {
     background: #f6f3eb;
     border-color: #ded8cb;
     color: #594b35;
     font-variant-numeric: tabular-nums;
   }
+  body:has(#tab-forecast.active) #rioRaceOpen { display: none; }
   .sr-only {
     position: absolute;
     width: 1px;
@@ -107,8 +108,32 @@
     letter-spacing: -.05em;
   }
   .fc-freshness { max-width: 435px; font-size: 12px; }
-  .fc-page .fc-controls { padding: 9px 0 0; gap: 8px 13px; border: 0; }
-  .fc-controls > .workspace-link { margin-left: auto; }
+  .location-forecast-actions { display: flex; align-items: center; gap: 14px; min-width: 0; }
+  .forecast-settings { position: relative; flex: none; }
+  .forecast-settings summary, .overview-wrf-controls summary {
+    font-size: 12px;
+    color: var(--ink);
+    cursor: pointer;
+    white-space: nowrap;
+    padding-block: 4px;
+  }
+  .forecast-settings[open] { z-index: 4; }
+  .forecast-settings .fc-controls {
+    position: absolute;
+    top: calc(100% + 5px);
+    right: 0;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: 12px;
+    width: min(292px, calc(100vw - 28px));
+    gap: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--panel);
+    box-shadow: 0 6px 24px #13233718;
+  }
+  .forecast-settings .fc-controls .fc-status { grid-column: 1 / -1; }
+  .forecast-settings .fc-controls input { width: 100%; }
   .fc-controls .fc-status:empty { display: none; }
   .fc-controls .fc-status { margin: 0; }
   .overview-map-grid {
@@ -126,8 +151,22 @@
   .overview-imagery-header { padding: 0; border: 0; background: transparent; }
   .overview-map-panel .fc-section-heading h2, .overview-imagery-header h2 { font-size: 17px; }
   .overview-map-panel .fc-section-heading > span { color: var(--ink-muted); }
-  .overview-wrf-controls { grid-row: 3; margin-top: 9px; }
-  .overview-wrf-controls .fc-status { min-height: auto; }
+  .map-footer { display: flex; align-items: start; flex-wrap: wrap; column-gap: 16px; row-gap: 3px; }
+  .map-footer .overview-wrf-controls[open] { flex-basis: 100%; }
+  .map-footer .overview-wrf-legend { padding-top: 2px; flex-basis: 100%; }
+  .map-footer .overview-map-key { padding: 3px 0; gap: 3px 12px; }
+  #overviewWrfStatus { flex-basis: 100%; min-height: 0; margin: 0; }
+  #overviewWrfStatus:empty { display: none; }
+  .overview-relief-label > span {
+    display: block;
+    width: max-content;
+    transform: translate(-50%, -50%);
+    color: #355769;
+    font-size: 11px;
+    font-weight: 680;
+    white-space: nowrap;
+    text-shadow: 0 0 3px #f4fbfc, 0 0 5px #f4fbfc;
+  }
   .overview-satellite-frame {
     height: var(--overview-map-height);
     aspect-ratio: auto;
@@ -163,6 +202,9 @@
   }
   .map-time-toolbar button { min-height: 29px; }
   .map-time-toolbar .overview-pin-wind { flex: 0 0 auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .map-time-toolbar:has(#overviewMapFrameTime:not([hidden])) { flex-wrap: wrap; }
+  #overviewMapFrameTime { flex-basis: 100%; }
+  .overview-forecast { margin-top: 19px; }
   .forecast-view-heading h2 {
     font-size: clamp(22px, 2.8vw, 32px);
     letter-spacing: -.04em;
@@ -182,15 +224,38 @@
   .fc-view-nav button[aria-pressed="true"], .fc-view-links button[aria-pressed="true"],
   .forecast-view-heading button[aria-pressed="true"] { background: #e6effc; color: #174987; }
   .fc-view-nav button:hover, .fc-view-links button:hover { color: var(--accent); background: #edf2f7; }
+  .forecast-heading-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+  .forecast-heading-actions button { min-height: 30px; padding: 5px 9px; font-size: 12px; }
+  #overviewRaceContext { min-height: 0; }
   .fc-chart-toolbar { padding: 8px 0 3px; }
   .fc-chart-toolbar p { max-width: none; }
   .fc-page #fcBestPanel { padding: 6px 0 0; background: transparent; }
-  #fcBestTitle { padding-top: 4px; color: var(--ink-muted); }
+  #fcBestTitle { color: var(--ink-muted); }
+  .forecast-plot-toolbar, .forecast-compare-options {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px 14px;
+    font-size: 12px;
+  }
+  .forecast-plot-toolbar { justify-content: space-between; }
+  .forecast-plot-toolbar label, .forecast-compare-options label { flex-direction: row; align-items: center; gap: 6px; }
+  .forecast-plot-toolbar select, .forecast-compare-options select { min-height: 29px; width: auto; font-size: inherit; padding: 3px 7px; }
+  .forecast-compare-options { margin-top: 5px; background: #edf2f7; border-radius: 6px; padding: 8px 10px; }
+  .forecast-compare-options .model-toggles { flex: 1 1 200px; padding: 0; }
+  .forecast-compare-options .fc-status { flex: 1 1 100%; margin: 0; }
+  .forecast-compare-options .fc-status:empty { display: none; }
+  .forecast-spread-switch { white-space: nowrap; }
   #fcBestChart { margin-top: 3px; }
   #fcChartsEmpty { max-width: none; padding: 17px 0 8px; color: var(--ink-muted); }
   .overview-observations { margin-top: 12px; }
   .overview-observations .fc-now-stations { margin-inline: 0; }
+  .rio-race-forecast summary { width: fit-content; color: var(--ink); cursor: pointer; font-weight: 650; }
+  .rio-race-forecast[open] summary { margin-bottom: 8px; }
   .overview-footer { border-top: 1px solid var(--line); padding-top: 5px; }
+  .overview-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
+  .overview-footer .workspace-link, .overview-footer .overview-briefing-link { display: inline-flex; padding: 6px 0; font-size: 12px; }
+  #fcSourceDialog { width: min(680px, calc(100vw - 28px)); }
   #fcDetailAnalysis { margin-top: 6px; }
 
   #tab-validation .val-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
@@ -200,6 +265,9 @@
   .val-page .analysis-settings { border-top: 0; padding: 0 0 4px; }
   .analysis-settings > summary { color: var(--ink-muted); margin-bottom: 5px; }
   .val-page .analysis-settings label { display: inline-flex; flex-direction: row; align-items: center; gap: 6px; margin: 5px 9px 0 0; }
+  .val-page .analysis-toolbar { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 9px; }
+  .val-page .analysis-toolbar select { width: auto; max-width: min(240px, 60vw); }
+  #analysisHistoryStatus { flex: 1 1 100%; margin: 0; }
   .val-page .analysis-settings input { width: 76px; }
   .val-page .analysis-settings #run { width: auto; margin-top: 5px; }
   .val-page .analysis-settings .meta-block { margin: 3px 0 0; }
@@ -241,11 +309,21 @@
   .workspace-header-controls > button, .rio-time-display select { padding: 4px 5px; font-size: 11px; }
   .workspace-header-controls #sidebarToggle { max-width: 13ch; }
   #tab-forecast .fc-page, #tab-validation .val-page, #tab-briefing .bf-page { padding-top: 18px; }
+  .location-forecast-actions { align-items: start; justify-content: space-between; margin-top: 8px; }
+  .location-forecast-actions .fc-freshness { margin: 0; }
   .overview-map-grid:has(#overviewImagery:not([hidden])) { grid-template-columns: minmax(0, 1fr); }
   .overview-map-grid { --overview-map-height: 240px; gap: 11px; }
   .map-time-toolbar { flex-wrap: wrap; }
   .map-time-toolbar .overview-pin-wind { flex-basis: 100%; }
+  .forecast-view-heading { align-items: flex-start; }
+  .forecast-plot-toolbar { align-items: flex-start; }
   .analysis-settings .meta-block { overflow-wrap: anywhere; }
+}
+@media screen and (max-width: 390px) {
+  .header-row h1 { width: 100%; }
+  .workspace-header-controls { margin-right: auto; margin-left: 0; padding-bottom: 4px; }
+  .forecast-view-heading { flex-wrap: wrap; }
+  .forecast-heading-actions { justify-content: flex-start; }
 }
 @media screen {
   .overview-map-host .leaflet-tile-pane { filter: saturate(.62) contrast(.96); }

@@ -16,13 +16,25 @@ globalThis.overviewMap = (() => {
   const wrfLegend = document.getElementById('overviewWrfLegend');
   const wrfNames = {wrf_rio: 'WRF 1 km', wrf_333m: 'WRF 333 m'};
   const wrfColours = [[220, 239, 233], [117, 196, 210], [85, 184, 129], [241, 163, 68], [200, 95, 94]];
+  const rioReliefBounds = [[-23.02, -43.3975], [-22.8, -42.9175]];
+  const rioReliefLabels = [
+    [-22.915, -43.232, 'Rio de Janeiro'],
+    [-22.866, -43.152, 'Baía de Guanabara'],
+    [-22.908, -43.09, 'Niterói'],
+    [-22.959, -43.215, 'Pão de Açúcar'],
+  ];
   const wrfCache = new Map();
+  let rioRelief = null;
+  let rioReliefVisible = false;
+  let rioReliefFailed = false;
   let wrfDisplayed = null;
   let wrfRequest = null;
   let wrfModelChosen = false;
   let wrfTimeChoice = '';
   let wrfTimes = [];
   let wrfTimeOptions = null;
+  let wrfTimelineKey = null;
+  let publishedTimeline = null;
   let onForecast = false;
   let currentLocation = null;
   let forecastMarker = null;
@@ -33,15 +45,46 @@ globalThis.overviewMap = (() => {
   let layoutFrame = 0;
   let radar = null;
 
+  function showRioRelief() {
+    const show = onForecast && appTime.isRio(currentLocation) && !rioReliefFailed &&
+      L.latLngBounds?.(rioReliefBounds).contains(map.getBounds());
+    if (!!show === rioReliefVisible) return;
+    rioReliefVisible = !!show;
+    if (!show) {
+      if (rioRelief) map.removeLayer(rioRelief);
+      return;
+    }
+    if (!rioRelief) {
+      const base = L.imageOverlay('/static/rio-relief.webp', rioReliefBounds, {
+        pane: wrfPane('overviewRioRelief', 250), interactive: false, alt: '',
+        attribution: 'ESA WorldCover 2021 · Copernicus DEM GLO-30',
+      });
+      base.once('error', () => {
+        rioReliefFailed = true;
+        showRioRelief();
+      });
+      const labelPane = wrfPane('overviewRioReliefLabels', 430);
+      const labels = rioReliefLabels.map(([lat, lon, name]) => L.marker([lat, lon], {
+        pane: labelPane, interactive: false, keyboard: false,
+        icon: L.divIcon({className: 'overview-relief-label', iconSize: [0, 0], iconAnchor: [0, 0],
+          html: `<span aria-hidden="true">${name}</span>`}),
+      }));
+      rioRelief = L.layerGroup([base, ...labels]);
+    }
+    map.addLayer(rioRelief);
+  }
+
   function resizeMap() {
     if (layoutFrame) return;
     layoutFrame = requestAnimationFrame(() => {
       layoutFrame = 0;
       if (container.clientWidth && container.clientHeight) map.invalidateSize({animate: false});
+      showRioRelief();
     });
   }
 
   if (typeof ResizeObserver !== 'undefined') new ResizeObserver(resizeMap).observe(container);
+  map.on?.('moveend zoomend', showRioRelief);
 
   function sync() {
     const forecastTab = document.getElementById('tab-forecast');
@@ -65,6 +108,7 @@ globalThis.overviewMap = (() => {
       if (radar) map.removeLayer(radar.layer);
     }
     resizeMap();
+    renderPoint();
     refreshWrf();
   }
 
@@ -168,11 +212,44 @@ globalThis.overviewMap = (() => {
         element.textContent = label;
         return element;
       };
-      wrfTime.replaceChildren(option('', 'Follow forecast'), ...wrfTimes.map(time => option(time, appTime.format(time))));
+      wrfTime.replaceChildren(option('', 'Follow map time'), ...wrfTimes.map(time => option(time, appTime.format(time))));
       wrfTimeOptions = wrfTimes;
     }
     wrfTime.value = wrfTimeChoice;
     wrfTime.disabled = !wrfToggle.checked || !wrfTimes.length;
+  }
+
+  function wrfActive() {
+    return !!(onForecast && wrfToggle?.checked && pointCoordinates(currentLocation) && appTime.isRio(currentLocation));
+  }
+
+  function utcTime(value) {
+    const time = appTime.parse(value);
+    return Number.isFinite(time.getTime()) ? time.toISOString() : null;
+  }
+
+  function updateWrfTimes(values) {
+    const next = [...new Set(values.map(utcTime).filter(Boolean))].sort();
+    if (next.length !== wrfTimes.length || next.some((time, index) => time !== wrfTimes[index])) wrfTimes = next;
+  }
+
+  function timeline() {
+    return wrfActive() ? [...wrfTimes] : [];
+  }
+
+  function publishTimeline() {
+    if (typeof CustomEvent !== 'function') return;
+    const active = wrfActive();
+    const detail = {
+      times: timeline(),
+      source: active && wrfTimeChoice ? 'explicit' : 'follow',
+      requestedTime: active ? utcTime(wrfTimeChoice || chosenHour || pointForecast()?.hour.time_utc) : null,
+      resolvedTime: active ? utcTime(wrfDisplayed?.grid.time_utc) : null,
+    };
+    const key = JSON.stringify(detail);
+    if (publishedTimeline === key) return;
+    publishedTimeline = key;
+    document.dispatchEvent(new CustomEvent('overview-map-timeline-change', {detail}));
   }
 
   function showWrfStatus(grid) {
@@ -197,13 +274,14 @@ globalThis.overviewMap = (() => {
 
   function showWrfGrid(key, grid) {
     const layer = drawWrfGrid(grid);
-    wrfTimes = grid.valid_times_utc || [];
+    updateWrfTimes(grid.valid_times_utc?.length ? grid.valid_times_utc : [grid.time_utc]);
     renderWrfTimeChoices();
     showWrfStatus(grid);
     wrfDisplayed = {key, grid, layer};
     map.addLayer(layer);
     if (wrfLegend) wrfLegend.hidden = false;
     if (wrfFit) wrfFit.disabled = false;
+    publishTimeline();
   }
 
   async function refreshWrf() {
@@ -211,9 +289,10 @@ globalThis.overviewMap = (() => {
     const pos = pointCoordinates(currentLocation);
     const rio = pos && appTime.isRio(currentLocation);
     wrfControls.hidden = !rio;
-    if (!onForecast || !rio || !wrfToggle.checked) {
+    if (!wrfActive()) {
       clearWrfGrid();
       if (wrfTime) wrfTime.disabled = true;
+      publishTimeline();
       return;
     }
     const nativeModels = forecast?.models?.filter(model => wrfNames[model.model_id] && model.native_grib_id) || [];
@@ -225,16 +304,25 @@ globalThis.overviewMap = (() => {
     }
     const model = wrfModel?.value || preferred?.model_id || 'wrf_rio';
     const nativeModel = nativeModels.find(series => series.model_id === model);
-    if (!wrfTimes.length) wrfTimes = nativeModel?.hours?.map(hour => hour.time_utc) || [];
-    renderWrfTimeChoices();
     const run = nativeModel?.native_grib_id;
+    const timelineKey = `${model}:${run || ''}`;
+    if (wrfTimelineKey !== timelineKey) {
+      wrfTimelineKey = timelineKey;
+      updateWrfTimes(nativeModel?.hours?.map(hour => hour.time_utc) || []);
+      if (!wrfTimes.includes(wrfTimeChoice)) wrfTimeChoice = '';
+      renderPoint();
+    }
+    renderWrfTimeChoices();
     const requested = wrfTimeChoice || chosenHour || pointForecast()?.hour.time_utc;
     const params = new URLSearchParams({lat: pos[0], lon: pos[1], model_id: model});
     if (run) params.set('run_id', run);
     const time = appTime.parse(requested);
     if (Number.isFinite(time.getTime())) params.set('time_utc', time.toISOString());
     const key = params.toString();
-    if (wrfRequest?.key === key || wrfDisplayed?.key === key) return;
+    if (wrfRequest?.key === key || wrfDisplayed?.key === key) {
+      publishTimeline();
+      return;
+    }
     clearWrfGrid();
     const cached = wrfCache.get(key);
     if (cached && (run || Date.now() - cached.checkedAt < 60_000)) {
@@ -244,6 +332,7 @@ globalThis.overviewMap = (() => {
     const request = {key, controller: new AbortController()};
     wrfRequest = request;
     if (wrfStatus) wrfStatus.textContent = 'Loading WRF wind…';
+    publishTimeline();
     try {
       const response = await fetch(`/api/wrf/wind-grid?${key}`, {signal: request.controller.signal});
       if (wrfRequest !== request) return;
@@ -270,15 +359,21 @@ globalThis.overviewMap = (() => {
     }
   }
 
-  wrfToggle?.addEventListener('change', refreshWrf);
+  wrfToggle?.addEventListener('change', () => {
+    renderPoint();
+    return refreshWrf();
+  });
   wrfModel?.addEventListener('change', () => {
     wrfModelChosen = true;
     wrfTimeChoice = '';
     wrfTimes = [];
+    wrfTimelineKey = null;
+    renderPoint();
     refreshWrf();
   });
   wrfTime?.addEventListener('change', () => {
     wrfTimeChoice = wrfTime.value;
+    renderPoint();
     refreshWrf();
   });
   wrfFit?.addEventListener('click', () => {
@@ -596,21 +691,25 @@ globalThis.overviewMap = (() => {
     return true;
   }
 
-  function pointForecast() {
+  function pointForecast(time = chosenHour, fallbackModelId) {
     const models = forecast?.models || [];
     const blend = forecast?.blend?.hours?.length ? forecast.blend : null;
-    const model = blend || models.find(model => model.model_id === forecast.winner_model_id) || models[0];
+    let model = blend || models.find(model => model.model_id === forecast.winner_model_id) || models[0];
     const hours = model?.hours || [];
-    const selected = Date.parse(chosenHour);
+    const selected = appTime.parse(time).getTime();
     const firstFuture = hours.find(hour => Date.parse(hour.time_utc) >= Date.now());
     const current = firstFuture || hours.findLast(hour => Date.now() - Date.parse(hour.time_utc) <= 3_600_000);
-    const hour = chosenHour ? hours.find(hour => Date.parse(hour.time_utc) === selected) : current;
+    let hour = time ? hours.find(hour => appTime.parse(hour.time_utc).getTime() === selected) : current;
+    if (!hour && time && fallbackModelId) {
+      model = models.find(series => series.model_id === fallbackModelId);
+      hour = model?.hours?.find(item => appTime.parse(item.time_utc).getTime() === selected);
+    }
     if (!hour) return null;
     return {
-      hour, name: blend ? 'Model blend' : modelNames[model.model_id] || model.model_id,
-      speed: windSpeed(blend ? hour.corrected_ws_ms ?? hour.ws_ms : hour.ws_ms),
-      direction: blend ? hour.corrected_wd_deg ?? hour.wd_deg : hour.wd_deg,
-      gust: windSpeed(blend ? hour.corrected_gust_ms ?? hour.gust_ms : hour.gust_ms),
+      hour, name: model === blend ? 'Model blend' : wrfNames[model.model_id] || modelNames[model.model_id] || model.model_id,
+      speed: windSpeed(model === blend ? hour.corrected_ws_ms ?? hour.ws_ms : hour.ws_ms),
+      direction: model === blend ? hour.corrected_wd_deg ?? hour.wd_deg : hour.wd_deg,
+      gust: windSpeed(model === blend ? hour.corrected_gust_ms ?? hour.gust_ms : hour.gust_ms),
     };
   }
 
@@ -621,13 +720,15 @@ globalThis.overviewMap = (() => {
       forecastMarker = null;
       return;
     }
-    const next = pointForecast();
+    const active = wrfActive();
+    const time = (active && wrfTimeChoice) || chosenHour;
+    const next = pointForecast(time, active ? wrfModel?.value : undefined);
     const body = popup('Forecast at pin', currentLocation.name || `${coords[0].toFixed(4)}, ${coords[1].toFixed(4)}`);
     if (next) {
       appendLine(body, windText(next.speed, next.direction, next.gust));
       appendLine(body, `${next.name} · ${appTime.format(next.hour.time_utc)}`, 'small');
     } else {
-      appendLine(body, chosenHour ? 'No values at this forecast time.' : 'Load a forecast to show wind at this point.', 'small');
+      appendLine(body, time ? `No values at ${appTime.format(time)}.` : 'Load a forecast to show wind at this point.', 'small');
     }
     const markerIcon = icon('forecast', next?.speed == null ? '' : `${next.speed.toFixed(1)} kt`, next?.direction);
     if (forecastMarker) {
@@ -651,6 +752,7 @@ globalThis.overviewMap = (() => {
       wrfModelChosen = false;
       wrfTimeChoice = '';
       wrfTimes = [];
+      wrfTimelineKey = null;
       if (wrfModel) wrfModel.value = 'wrf_rio';
       forecastMarker?.closePopup();
       const coords = pointCoordinates(location);
@@ -659,6 +761,7 @@ globalThis.overviewMap = (() => {
     }
     renderObservations();
     renderPoint();
+    showRioRelief();
     refreshWrf();
   }
 
@@ -703,7 +806,7 @@ globalThis.overviewMap = (() => {
     renderWrfTimeChoices(true);
     if (wrfDisplayed) showWrfStatus(wrfDisplayed.grid);
   });
-  return {sync, setLocation, renderForecast, renderCoastal, renderValidation, focusStation, setForecastHour, setRadar, renderCards};
+  return {sync, setLocation, renderForecast, renderCoastal, renderValidation, focusStation, setForecastHour, setRadar, renderCards, timeline};
 })();
 
 globalThis.renderOverviewObservations = globalThis.overviewMap.renderCards;

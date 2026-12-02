@@ -7,7 +7,7 @@
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 8px 12px;
+  gap: 4px 12px;
   margin-bottom: 12px;
 }
 
@@ -16,11 +16,23 @@
   font-size: 15px;
 }
 
+.overview-imagery-title p,
+.overview-imagery-time {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.overview-imagery-time {
+  font-variant-numeric: tabular-nums;
+}
+
 .overview-imagery-controls {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px 12px;
+  margin-top: 9px;
 }
 
 .overview-imagery-controls select {
@@ -64,6 +76,88 @@
   object-fit: contain;
 }
 
+.overview-satellite-expand {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  justify-content: flex-end;
+  align-items: flex-start;
+  width: 100%;
+  padding: 8px;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  cursor: zoom-in;
+}
+
+.overview-satellite-expand:hover {
+  background: transparent;
+}
+
+.overview-satellite-expand:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: -4px;
+}
+
+.overview-satellite-expand span {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 6px;
+  background: rgb(15 23 42 / 82%);
+  color: #fff;
+  font-size: 18px;
+}
+
+.overview-satellite-expand:hover span,
+.overview-satellite-expand:focus-visible span {
+  background: #0f172a;
+}
+
+.overview-satellite-dialog {
+  position: fixed;
+  inset: 0;
+  width: min(940px, calc(100vw - 28px));
+  max-height: calc(100dvh - 28px);
+  margin: auto;
+  padding: clamp(12px, 2.5vw, 22px);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  color: var(--ink);
+}
+
+.overview-satellite-dialog::backdrop {
+  background: rgb(15 23 42 / 65%);
+}
+
+.overview-satellite-dialog-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.overview-satellite-dialog-header h2 {
+  margin: 0;
+}
+
+.overview-satellite-dialog > p {
+  margin: 6px 0 12px;
+  color: var(--ink-muted);
+  font-size: 12px;
+}
+
+.overview-satellite-dialog img {
+  display: block;
+  width: 100%;
+  max-height: calc(100dvh - 126px);
+  object-fit: contain;
+  border-radius: 6px;
+  background: #101924;
+}
+
 .overview-satellite-status {
   margin: 0;
   padding: 10px;
@@ -78,6 +172,7 @@
   width: 100%;
   color: #fff;
   background: rgb(15 23 42 / 80%);
+  pointer-events: none;
 }
 
 .overview-imagery-links {

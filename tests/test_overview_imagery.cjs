@@ -4,10 +4,15 @@ const {readFileSync} = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-function setup(fetch) {
+function setup(fetchRadar, fetchSatellite = async () => satelliteResponse()) {
   const byId = {};
   const images = [];
   const radarLayers = [];
+  const satelliteRequests = [];
+  const revokedUrls = [];
+  let urlIndex = 0;
+  let timeChanged;
+  let zone = 'Rio · UTC−03:00';
   class Element {
     constructor(tag) {
       this.tag = tag;
@@ -17,10 +22,14 @@ function setup(fetch) {
     set id(value) { byId[value] = this; }
     addEventListener(type, handler) { this.handlers.set(type, handler); }
     setAttribute() {}
-    append(element) { this.children.push(element); }
-    prepend(element) { this.children.unshift(element); }
+    removeAttribute(name) { delete this[name]; }
+    append(element) { this.children.push(element); element.parent = this; }
+    prepend(element) { this.children.unshift(element); element.parent = this; }
+    remove() { this.parent.children = this.parent.children.filter(element => element !== this); }
     querySelector(tag) { return this.children.find(element => element.tag === tag); }
     dispatch(type) { this.handlers.get(type)(); }
+    showModal() { this.open = true; }
+    close() { this.open = false; this.dispatch('close'); }
   }
 
   const panel = new Element('section');
@@ -36,33 +45,51 @@ function setup(fetch) {
       addEventListener() {},
     },
     setInterval() {},
-    fetch,
+    fetch: url => {
+      if (!url.startsWith('/api/overview/satellite')) return fetchRadar(url);
+      satelliteRequests.push(url);
+      return fetchSatellite(url);
+    },
+    URL: {
+      createObjectURL: () => `blob:test-${++urlIndex}`,
+      revokeObjectURL: url => revokedUrls.push(url),
+    },
     overviewMap: {setRadar: frame => radarLayers.push(frame)},
     appTime: {
       isRio: location => location?.name === 'SSL Rio',
-      format: () => '29 Nov, 11:05',
-      label: () => 'Rio · UTC−03:00',
-      onChange() {},
+      format: () => zone === 'UTC' ? '29 Nov, 14:05' : '29 Nov, 11:05',
+      parse: value => new Date(value ?? NaN),
+      label: () => zone,
+      onChange: action => { timeChanged = action; },
     },
   });
   vm.runInContext(readFileSync(path.join(__dirname, '../app/static/overview_imagery.js'), 'utf8'), context);
-  return {context, panel, byId, images, radarLayers};
+  return {
+    context, panel, byId, images, radarLayers, satelliteRequests, revokedUrls,
+    switchZone: next => { zone = next; timeChanged(); },
+  };
 }
 
 const file = {image_url: '/api/overview/radar/test.png', time_utc: '2026-11-29T14:05:03Z'};
 const response = frame => ({ok: true, json: async () => frame});
+const satelliteResponse = (time = null) => ({
+  ok: true, headers: {get: name => name === 'X-Observation-Time' ? time : null},
+  blob: async () => ({}),
+});
 const nextTurn = () => new Promise(resolve => setImmediate(resolve));
 
 test('Rio loads the satellite independently and mounts the radar layer when enabled', async () => {
-  const {context, panel, byId, images, radarLayers} = setup(async () => response(file));
+  const {context, panel, byId, images, radarLayers, satelliteRequests} = setup(async () => response(file));
   context.renderOverviewImagery({name: 'Scheveningen'});
   assert.equal(panel.hidden, true);
   assert.equal(images.length, 0);
   context.renderOverviewImagery({name: 'SSL Rio'});
   assert.equal(panel.hidden, false);
-  assert.match(images[0].src, /^\/api\/overview\/satellite\?view=rio&/);
-  images[0].dispatch('load');
-  assert.equal(byId.overviewSatelliteFrame.querySelector('img'), images[0]);
+  await nextTurn();
+  assert.match(satelliteRequests[0], /^\/api\/overview\/satellite\?view=rio&/);
+  const image = images.at(-1);
+  image.dispatch('load');
+  assert.equal(byId.overviewSatelliteFrame.querySelector('img'), image);
 
   const toggle = byId.overviewRadarToggle;
   toggle.checked = true;
@@ -75,17 +102,49 @@ test('Rio loads the satellite independently and mounts the radar layer when enab
   assert.equal(toggle.checked, false);
 });
 
-test('switching to the broad satellite image ignores the earlier Rio request', () => {
-  const {context, byId, images} = setup(async () => response(file));
+test('switching to the broad satellite image ignores the earlier Rio image and time', async () => {
+  const {context, byId, images, revokedUrls, satelliteRequests} = setup(async () => response(file),
+    async url => satelliteResponse(url.includes('view=rio') ? file.time_utc : null));
   context.renderOverviewImagery({name: 'SSL Rio'});
+  await nextTurn();
+  const old = images.at(-1);
   const view = byId.overviewSatelliteView;
   view.value = 'regional';
   view.dispatch('change');
-  images[0].dispatch('load');
+  old.dispatch('load');
   assert.equal(byId.overviewSatelliteFrame.querySelector('img'), undefined);
-  assert.match(images[1].src, /\?view=regional&/);
-  images[1].dispatch('load');
-  assert.equal(byId.overviewSatelliteFrame.querySelector('img'), images[1]);
+  assert.deepEqual(revokedUrls, [old.src]);
+  assert.match(satelliteRequests[1], /\?view=regional&/);
+  await nextTurn();
+  const next = images.at(-1);
+  next.dispatch('load');
+  assert.equal(byId.overviewSatelliteFrame.querySelector('img'), next);
+  assert.equal(byId.overviewSatelliteTime.hidden, true);
+  const enlarge = byId.overviewSatelliteFrame.querySelector('button');
+  enlarge.dispatch('click');
+  assert.match(byId.overviewSatelliteDialogTime.textContent, /UTC on the image/);
+});
+
+test('enlarging the Rio image uses its observation timestamp and display time zone', async () => {
+  const {context, byId, images, switchZone} = setup(async () => response(file),
+    async () => satelliteResponse(file.time_utc));
+  context.renderOverviewImagery({name: 'SSL Rio'});
+  await nextTurn();
+  const image = images.at(-1);
+  image.dispatch('load');
+  assert.equal(byId.overviewSatelliteTime.hidden, false);
+  assert.equal(byId.overviewSatelliteTime.dateTime, '2026-11-29T14:05:03.000Z');
+  assert.equal(byId.overviewSatelliteTime.textContent, '29 Nov, 11:05 Rio');
+
+  const dialog = byId.overviewSatelliteDialog;
+  byId.overviewSatelliteFrame.querySelector('button').dispatch('click');
+  assert.equal(dialog.open, true);
+  assert.equal(dialog.querySelector('img').src, image.src);
+  switchZone('UTC');
+  assert.equal(byId.overviewSatelliteTime.textContent, '29 Nov, 14:05 UTC');
+  assert.equal(byId.overviewSatelliteDialogTime.textContent, '29 Nov, 14:05 · UTC');
+  dialog.close();
+  assert.equal(dialog.querySelector('img').src, undefined);
 });
 
 test('a radar request finishing after the layer is switched off does not re-enable it', async () => {

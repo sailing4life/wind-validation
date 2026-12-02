@@ -1,0 +1,131 @@
+/* Briefing workspace layout for the screen. */
+@media screen {
+  #tab-briefing .bf-page { gap: 16px; }
+  #tab-briefing .workspace-heading { margin: 0; }
+
+  #tab-briefing .bf-library {
+    align-items: end;
+    gap: 9px;
+    padding: 0 0 14px;
+  }
+  #tab-briefing .bf-library label { max-width: 340px; }
+  #tab-briefing .bf-library :is(select, button) { min-height: 36px; }
+  #tab-briefing .bf-library #bfArchiveDeleteBtn { margin-left: 0; }
+
+  #bfForecastTools { display: grid; align-content: start; gap: 10px; min-width: 0; }
+  #tab-briefing .bf-actions {
+    align-items: center;
+    justify-content: flex-start;
+    gap: 12px 16px;
+    padding: 12px 14px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--panel);
+  }
+  #tab-briefing .bf-primary-actions { align-items: center; gap: 8px; }
+  #tab-briefing .bf-primary-actions button { min-height: 36px; }
+  #tab-briefing .bf-range { gap: 8px; }
+  #tab-briefing .bf-range-label select { min-height: 34px; }
+  #tab-briefing .bf-include-label {
+    flex-direction: row;
+    gap: 7px;
+    min-width: 0;
+    white-space: normal;
+  }
+  #tab-briefing .bf-include-label input[type="checkbox"],
+  #tab-briefing .bf-model-check-item input[type="checkbox"] {
+    flex: none;
+    width: auto;
+    accent-color: var(--accent);
+  }
+  #tab-briefing .bf-include-label select { min-width: 0; max-width: 100%; }
+  #bfSatelliteCrewOption { min-height: 36px; }
+
+  #tab-briefing .bf-options { margin: 0; padding-inline: 14px; border-radius: 8px; }
+  #tab-briefing .bf-options > summary {
+    padding: 12px 0;
+    color: var(--ink);
+    font-size: 13px;
+  }
+  #tab-briefing .bf-options > summary span { font-size: 11px; }
+  #tab-briefing .bf-options .bf-btn-group { gap: 10px 12px; padding: 8px 0 14px; }
+  #tab-briefing .bf-options .bf-btn-group > button { min-height: 34px; }
+  #tab-briefing .bf-options .bf-model-checks {
+    border-left: 0;
+    border-top: 1px solid var(--line);
+    padding: 8px 0 0;
+  }
+  #tab-briefing .bf-model-check-item { flex-direction: row; white-space: normal; }
+
+  #tab-briefing #bfMetaText {
+    align-self: stretch;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+  }
+  #tab-briefing #bfMetaText:empty { display: none; }
+  #tab-briefing #bfContent, #tab-briefing #bfSynopticFallback {
+    min-width: 0;
+    padding: clamp(16px, 2.5vw, 30px);
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    background: var(--panel);
+  }
+  #tab-briefing .bf-section { min-width: 0; padding-block: 20px; }
+  #tab-briefing .bf-header-section { padding-top: 0; gap: 8px; }
+  #tab-briefing .bf-title-input {
+    padding-block: 3px 7px;
+    font-size: clamp(22px, 3vw, 34px);
+    font-weight: 720;
+  }
+  #tab-briefing .bf-subtitle-input { margin-bottom: 5px; padding-bottom: 9px; font-size: 14px; }
+  #tab-briefing .bf-section .fc-chart-title { margin-bottom: 9px; font-size: 15px; font-weight: 650; }
+  #tab-briefing .bf-notes { background: #fcfdff; }
+  #tab-briefing #bfNotes { min-height: 145px; }
+  #tab-briefing .bf-note-btn { min-height: 32px; }
+  #tab-briefing .bf-top-row { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  #tab-briefing .bf-ensemble-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+  #tab-briefing .bf-pressure-grid {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  }
+  #tab-briefing .bf-windmaps-grid {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr));
+  }
+  #tab-briefing .bf-wind-table { min-width: 420px; }
+  #tab-briefing .bf-table-panel .fc-table-scroll { overflow: auto; }
+}
+
+@media screen and (min-width: 1080px) {
+  #tab-briefing .bf-page:has(> #bfContent:not([hidden])) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) clamp(248px, 23vw, 285px);
+    align-items: start;
+    gap: 13px 20px;
+  }
+  #tab-briefing .bf-page > :is(.workspace-heading, .bf-library, #bfMetaText) { grid-column: 1 / -1; }
+  #tab-briefing #bfContent { grid-column: 1; grid-row: 4; }
+  #tab-briefing #bfForecastTools { grid-column: 2; grid-row: 4; }
+  #tab-briefing .bf-actions { display: grid; }
+  #tab-briefing .bf-primary-actions { display: grid; gap: 8px; }
+  #tab-briefing .bf-range { flex-wrap: nowrap; }
+  #tab-briefing .bf-range-label { flex: 1 1 0; min-width: 0; }
+  #tab-briefing .bf-range-label select { width: 100%; min-width: 0; }
+  #tab-briefing .bf-options > summary span { display: block; margin: 4px 0 0 13px; }
+  #tab-briefing .bf-options .bf-btn-group { display: grid; align-items: stretch; }
+  #tab-briefing .bf-options .bf-model-checks { align-items: start; }
+}
+
+@media screen and (min-width: 1080px) and (min-height: 640px) {
+  #tab-briefing #bfForecastTools:not(:has(.bf-options[open])) { position: sticky; top: 16px; }
+}
+
+@media screen and (max-width: 790px) {
+  #tab-briefing .bf-page { gap: 12px; }
+  #tab-briefing .bf-section { padding-block: 16px; }
+  #tab-briefing .bf-header-section { padding-top: 0; }
+  #tab-briefing .bf-ensemble-row { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  #tab-briefing .bf-library label { flex-basis: 100%; max-width: none; }
+  #tab-briefing .bf-actions { padding: 10px 12px; }
+  #tab-briefing .bf-range { width: 100%; max-width: 430px; }
+  #tab-briefing .bf-primary-actions { flex-wrap: wrap; }
+  #tab-briefing .bf-range-label select { width: 100%; min-width: 0; }
+}

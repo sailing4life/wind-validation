@@ -92,12 +92,15 @@ const appTime = (() => {
   function plot(target, traces, layout, options) {
     const graph = typeof target === 'string' ? document.getElementById(target) : target;
     const dates = [];
+    const sampleDates = [];
     const localized = traces.map(trace => {
       if (!Array.isArray(trace.x)) return trace;
-      const x = trace.x.map(value => {
+      const values = trace.y || trace.median;
+      const x = trace.x.map((value, index) => {
         const ms = parse(value).getTime();
         if (!Number.isFinite(ms)) return null;
         dates.push(ms);
+        if (Number.isFinite(values?.[index])) sampleDates.push(ms);
         return ms;
       });
       if (!['scatter', 'bar'].includes(trace.type) || ['skip', 'none'].includes(trace.hoverinfo)) return {...trace, x};
@@ -107,13 +110,13 @@ const appTime = (() => {
     });
     const axis = layout.xaxis || {};
     const race = graph?.id && /^fc(?:Best|Ensemble|IconEps|Temp|Precip|Gradient)/.test(graph.id)
-      ? globalThis.rioRaceWindow?.() : null;
-    const start = race ? parse(race.start).getTime() : NaN;
-    const end = race ? parse(race.end).getTime() : NaN;
-    const showRace = dates.length && Math.min(...dates) <= end && Math.max(...dates) >= start;
-    const shapes = showRace ? [...(layout.shapes || []), {
+      ? globalThis.rioRaceForecastContext?.().active : null;
+    const start = race ? Math.max(parse(race.start).getTime(), Math.min(...sampleDates)) : NaN;
+    const end = race ? Math.min(parse(race.end).getTime(), Math.max(...sampleDates)) : NaN;
+    const covered = start < end && sampleDates.some(time => time >= start && time <= end);
+    const shapes = covered ? [...(layout.shapes || []), {
       type: 'rect', xref: 'x', yref: 'paper',
-      x0: Math.max(start, Math.min(...dates)), x1: Math.min(end, Math.max(...dates)),
+      x0: start, x1: end,
       y0: 0, y1: 1, line: {width: 0}, fillcolor: 'rgba(192,168,113,0.21)', layer: 'below',
     }] : layout.shapes;
     const xaxis = {
