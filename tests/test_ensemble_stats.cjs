@@ -90,7 +90,7 @@ test('ICON-EPS direction ribbon stays continuous through north and preserves gap
       p75_dev: [4, 2, null, 3], p90_dev: [12, 10, null, 8]}},
     renderEpsRibbon: (...args) => { result = args; },
   });
-  for (const name of ['epsDirectionDegrees', '_renderEpsTwdChart']) loadFunction(context, 'forecast.js', name);
+  for (const name of ['unwrapWindDirections', '_renderEpsTwdChart']) loadFunction(context, 'forecast.js', name);
   context._renderEpsTwdChart();
   assert.deepEqual(Array.from(result[3]), [355, 364, null, 368]);
   assert.deepEqual(Array.from(result[2], values => Array.from(values)), [

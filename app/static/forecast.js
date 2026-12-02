@@ -455,20 +455,20 @@ function overviewForecastRange(times, scope, race, now = Date.now()) {
 function forecastWindTraces(model, {lead, factor, color}) {
   const x = model.hours.map(hour => hour.time_utc);
   const knots = value => Number.isFinite(value) ? +(value * factor).toFixed(1) : null;
-  const name = lead ? overviewSourceLabel(model) : comparisonSeriesLabel(model);
+  const name = lead ? 'Lead wind' : comparisonSeriesLabel(model);
   const group = lead ? 'lead-wind' : model.model_id;
-  const line = {color, width: lead ? 2.4 : 1.6, dash: lead ? 'solid' : 'dot'};
+  const line = {color, width: lead ? 2.7 : 1.7, dash: lead ? 'solid' : 'dot'};
   const common = {x, name, type: 'scatter', mode: x.length === 1 ? 'markers' : 'lines', line, legendgroup: group};
   const wind = {...common, y: model.hours.map(hour => knots(lead ? hour.corrected_ws_ms ?? hour.ws_ms : hour.ws_ms)),
-    hovertemplate: '%{y:.1f} kt<extra>%{fullData.name}</extra>'};
+    showlegend: lead, legendrank: 1, hovertemplate: '%{y:.1f} kt<extra>%{fullData.name}</extra>'};
   const direction = {...common, y: model.hours.map(hour => lead ? hour.corrected_wd_deg ?? hour.wd_deg : hour.wd_deg),
     yaxis: 'y2', showlegend: false, hovertemplate: '%{y:.0f}°<extra>%{fullData.name}</extra>'};
   const traces = [wind, direction];
   if (lead) {
     const gust = model.hours.map(hour => knots(hour.corrected_gust_ms ?? hour.gust_ms));
     if (gust.some(Number.isFinite)) traces.push({
-      x, y: gust, name: 'Gusts', type: 'scatter', mode: 'lines',
-      line: {color: '#263c61', width: 1.8, dash: 'dash'},
+      x, y: gust, name: 'Gusts', type: 'scatter', mode: x.length === 1 ? 'markers' : 'lines', legendrank: 2,
+      line: {color: '#647a97', width: 1.8, dash: 'dash'},
       hovertemplate: '%{y:.1f} kt<extra>Gusts</extra>',
     });
   }
@@ -484,7 +484,7 @@ function forecastUncertaintyTraces(model, factor) {
   const both = hour => Number.isFinite(hour.ws_p10_ms) && Number.isFinite(hour.ws_p90_ms);
   const lower = hours.map(hour => both(hour) ? hour.ws_p10_ms * factor : null);
   const upper = hours.map(hour => both(hour) ? hour.ws_p90_ms * factor : null);
-  return overviewBand(x, lower, upper, 'Forecast P10–P90');
+  return overviewBand(x, lower, upper, 'P10–P90', {legendrank: 3, fillcolor: 'rgba(86,143,214,.22)'});
 }
 
 function overviewBand(x, lower, upper, name, options = {}) {
@@ -509,21 +509,114 @@ function overviewComparisonTraces(models, winner, height, spread) {
     ...trace,
     y: trace.y.map(value => Number.isFinite(value) ? value * height : null),
     name: trace.name === 'Ensemble mean' ? 'Model mean' : trace.name ? 'Model spread (±1σ)' : trace.name,
+    legendrank: trace.name === 'Ensemble mean' ? 3 : 4,
+    ...(trace.customdata ? {line: {color: '#327d74', width: 1.7, dash: 'dash'}, marker: {size: 3}}
+      : trace.fill ? {fillcolor: 'rgba(93,169,155,.20)'} : {}),
     hovertemplate: trace.customdata ? '%{y:.2f} kt · %{customdata} models<extra>Model mean</extra>' : trace.hovertemplate,
   })), ...references];
 }
 
-function overviewCursor(time) {
+const overviewPlotDomains = {y: [.47, 1], y2: [0, .34]};
+
+function overviewCursors(time) {
   const x = fcPlotTime(time);
-  return {type: 'line', name: 'overview-map-time', visible: x != null,
-    x0: x ?? 0, x1: x ?? 0, xref: 'x', yref: 'paper', y0: 0, y1: 1,
-    line: {color: '#7e91a6', width: 1, dash: 'dot'}};
+  return Object.values(overviewPlotDomains).map(([y0, y1]) => ({
+    type: 'line', name: 'overview-map-time', visible: x != null,
+    x0: x ?? 0, x1: x ?? 0, xref: 'x', yref: 'paper', y0, y1,
+    line: {color: '#7e91a6', width: 1, dash: 'dot'},
+  }));
 }
 function updateOverviewChartCursor(time) {
   const chart = document.getElementById('fcBestChart');
   if (typeof Plotly === 'undefined' || !chart?.layout?.shapes?.length || !chart.offsetWidth) return;
-  const cursor = overviewCursor(time);
-  Plotly.relayout(chart, {'shapes[0].x0': cursor.x0, 'shapes[0].x1': cursor.x1, 'shapes[0].visible': cursor.visible});
+  const timeMs = fcPlotTime(time);
+  const position = {x0: timeMs ?? 0, x1: timeMs ?? 0, visible: timeMs != null};
+  const update = {};
+  chart.layout.shapes.forEach((shape, i) => {
+    if (shape.name !== 'overview-map-time') return;
+    for (const [key, value] of Object.entries(position)) {
+      update[`shapes[${i}].${key}`] = value;
+    }
+  });
+  if (Object.keys(update).length) Plotly.relayout(chart, update);
+}
+
+function overviewVisibleValues(traces, range) {
+  const values = traces.flatMap(trace => trace.y.filter((value, i) => {
+    if (!Number.isFinite(value)) return false;
+    const time = fcPlotTime(trace.x[i]);
+    return time != null && (!range || (time >= range[0] && time <= range[1]));
+  }));
+  return values.length ? values : traces.flatMap(trace => trace.y.filter(Number.isFinite));
+}
+
+function overviewDirectionScale(traces, range) {
+  const wrap = value => ((value % 360) + 360) % 360;
+  const courses = new Map();
+  for (const trace of traces) {
+    if (trace.yaxis !== 'y2' || trace.marker?.symbol === 'diamond') continue;
+    courses.set(trace.legendgroup, {trace, y: unwrapWindDirections(trace.y)});
+  }
+  const lead = courses.get('lead-wind');
+  const midpoint = range ? (range[0] + range[1]) / 2 : fcPlotTime(lead?.trace.x[Math.floor(lead.trace.x.length / 2)]);
+  const points = ({trace, y}) => y.flatMap((angle, i) => {
+    const time = fcPlotTime(trace.x[i]);
+    return time != null && Number.isFinite(angle) ? [{angle, time}] : [];
+  });
+  const nearest = (samples, time) => samples.reduce((best, sample) =>
+    !best || Math.abs(sample.time - time) < Math.abs(best.time - time) ? sample : best, null);
+  const leadPoints = lead ? points(lead) : [];
+  for (const [group, course] of courses) {
+    if (group === 'lead-wind' || !leadPoints.length) continue;
+    const anchor = nearest(points(course), midpoint);
+    if (!anchor) continue;
+    const reference = nearest(leadPoints, anchor.time);
+    const shift = 360 * Math.round((reference.angle - anchor.angle) / 360);
+    course.y = course.y.map(value => value == null ? null : value + shift);
+  }
+  const visible = overviewVisibleValues([...courses.values()].map(({trace, y}) => ({...trace, y})), range);
+  // Use the full compass if the plotted period spans more than one revolution.
+  const min = Math.min(...visible), max = Math.max(...visible);
+  if (!visible.length || max - min >= 315) {
+    return {traces, axis: {range: [0, 360], tickvals: [0, 90, 180, 270, 360], ticksuffix: '°'}};
+  }
+  const step = [15, 30, 45, 60, 90].find(interval => max - min <= interval * 4);
+  const lower = Math.floor((min - 2) / step) * step;
+  const upper = Math.max(lower + 2 * step, Math.ceil((max + 2) / step) * step);
+  const tickvals = [];
+  for (let angle = lower; angle <= upper; angle += step) tickvals.push(angle);
+  const axis = {range: [lower, upper], tickvals, ticktext: tickvals.map(value => wrap(value) + '°')};
+  const chartTraces = traces.map(trace => {
+    if (trace.yaxis !== 'y2') return trace;
+    const course = courses.get(trace.legendgroup);
+    if (trace.marker?.symbol !== 'diamond') {
+      return {...trace, y: course.y, customdata: trace.y.map(value => Number.isFinite(value) ? wrap(value) : null),
+        hovertemplate: '%{customdata:.0f}°<extra>%{fullData.name}</extra>'};
+    }
+    const at = new Map(course.trace.x.map((time, i) => [fcPlotTime(time), course.y[i]]));
+    return {...trace, y: trace.x.map(time => at.get(fcPlotTime(time))),
+      customdata: trace.customdata.map((run, i) => [run, wrap(trace.y[i])]),
+      hovertemplate: '%{customdata[1]:.0f}°<br>Model run %{customdata[0]}<extra>%{fullData.name}</extra>'};
+  });
+  return {traces: chartTraces, axis};
+}
+
+function overviewRaceDecoration(race, times, range, mobile) {
+  if (!race) return {bands: [], label: []};
+  const valid = times.map(fcPlotTime).filter(Number.isFinite);
+  const [first, last] = range || [Math.min(...valid), Math.max(...valid)];
+  const x0 = Math.max(fcPlotTime(race.start), first, Math.min(...valid));
+  const x1 = Math.min(fcPlotTime(race.end), last, Math.max(...valid));
+  if (!(x0 < x1)) return {bands: [], label: []};
+  const bands = Object.values(overviewPlotDomains).map(([y0, y1]) => ({
+    type: 'rect', xref: 'x', yref: 'paper', x0, x1, y0, y1,
+    line: {width: 1, color: 'rgba(146,119,63,.23)'}, fillcolor: 'rgba(192,168,113,.12)', layer: 'below',
+  }));
+  const label = (x1 - x0) / (last - first) >= (mobile ? .20 : .10) ? [{
+    xref: 'x', yref: 'paper', x: (x0 + x1) / 2, y: 1.025, yanchor: 'bottom',
+    text: 'Race window', font: {color: '#71634a', size: 11}, showarrow: false,
+  }] : [];
+  return {bands, label};
 }
 
 function renderBestForecastChart() {
@@ -545,31 +638,43 @@ function renderBestForecastChart() {
   const hasSpread = overlays.some(trace => trace.name === 'Model spread (±1σ)');
   const compareStatus = document.getElementById('fcCompareStatus');
   compareStatus.textContent = useSpread && !hasSpread ? 'Model spread is available when two operational models share a whole-hour time.' :
-    selected.length ? 'Comparison lines show raw model values at their native times.' : '';
+    hasSpread ? 'Model spread uses whole UTC hours. Comparison lines keep their native times.' :
+      selected.length ? 'Comparison lines show raw model values at their native times.' : '';
 
-  const lead = forecastWindTraces(winner, {lead: true, factor, color: '#2057a2'});
+  const lead = forecastWindTraces(winner, {lead: true, factor, color: '#1e508e'});
   const adjusted = winner.hours.some(hour => Number.isFinite(hour.corrected_ws_ms)) &&
     forecastData.calibration?.status !== 'insufficient_history';
   document.getElementById('fcBestTitle').textContent = [
     document.getElementById('fcMastHeight').value + ' m wind', adjusted ? 'Corrected lead forecast' : null,
-    hasSpread ? 'Spread · whole UTC hours' : band.length ? 'Forecast P10–P90' : null,
   ].filter(Boolean).join(' · ');
   const {active: race} = globalThis.rioRaceForecastContext?.([winner, ...selected]) ?? {};
   const traces = [...band, ...overlays, ...lead];
   _forecastIsMobile = window.innerWidth < 700;
-  const times = document.getElementById('fcForecastRange').value === 'all'
-    ? traces.flatMap(trace => trace.x) : winner.hours.map(hour => hour.time_utc);
-  const range = overviewForecastRange(times, document.getElementById('fcForecastRange').value, race);
-  const drawing = fcLocalPlot(chart, traces, {
-    ...LIGHT_LAYOUT, plot_bgcolor: '#fff', height: _forecastIsMobile ? 364 : 419,
-    margin: {t: overviewCompare ? 69 : 43, b: 42, l: 47, r: 16},
-    legend: {orientation: 'h', x: 0, y: 1.12}, hovermode: 'closest',
-    shapes: [overviewCursor(overviewHour)],
-    xaxis: {...LIGHT_XAXIS, anchor: 'y2', ...(range ? {range} : {})},
-    yaxis: {...LIGHT_YAXIS('Wind · kt'), domain: [.44, 1], zeroline: false},
-    yaxis2: {...LIGHT_YAXIS('Direction · °'), domain: [0, .34], range: [0, 360],
-      tickvals: [0, 90, 180, 270, 360], zeroline: false},
-  }, {responsive: true, displayModeBar: false});
+  const scope = document.getElementById('fcForecastRange').value;
+  const times = scope === 'all' ? traces.flatMap(trace => trace.x) : winner.hours.map(hour => hour.time_utc);
+  const range = overviewForecastRange(times, scope, race);
+  const direction = overviewDirectionScale(traces, range);
+  const {bands, label} = overviewRaceDecoration(race, times, range, _forecastIsMobile);
+  const maxWind = Math.max(0, ...overviewVisibleValues(traces.filter(trace => !trace.yaxis), range));
+  const step = maxWind <= 10 ? 2.5 : maxWind <= 25 ? 5 : 10;
+  const ceiling = Math.max(step * 2, Math.ceil(maxWind / step) * step);
+  const axes = {gridcolor: '#e9eef3', tickfont: {size: 11, color: '#55687c'}, zeroline: false, fixedrange: true};
+  const panelLabel = (labelText, y) => ({
+    xref: 'paper', yref: 'paper', x: 0, y, xanchor: 'left', yanchor: 'bottom',
+    text: labelText, font: {size: 12, color: '#263c52'}, showarrow: false,
+  });
+  const drawing = fcLocalPlot(chart, direction.traces, {
+    ...LIGHT_LAYOUT, plot_bgcolor: '#fff', height: _forecastIsMobile ? 331 : 342,
+    margin: {t: 65, b: 47, l: _forecastIsMobile ? 39 : 46, r: _forecastIsMobile ? 14 : 21},
+    legend: {orientation: 'h', x: 0, y: 1.26, yanchor: 'top', xanchor: 'left', font: {size: 11}, itemsizing: 'constant'},
+    hovermode: 'closest', hoverlabel: {bgcolor: '#fff', bordercolor: '#dce4ec', font: {color: '#1e293b', size: 12}},
+    shapes: [...overviewCursors(overviewHour), ...bands],
+    annotations: [panelLabel('Wind speed · kt', 1.025), panelLabel('Wind direction · °', .37), ...label],
+    xaxis: {...LIGHT_XAXIS, ...axes, fixedrange: false, anchor: 'y2', automargin: true,
+      title: {standoff: 6, font: {size: 11, color: '#55687c'}}, ...(range ? {range} : {})},
+    yaxis: {...axes, domain: overviewPlotDomains.y, range: [0, ceiling + step * .1], tick0: 0, dtick: step},
+    yaxis2: {...axes, domain: overviewPlotDomains.y2, ...direction.axis},
+  }, {responsive: true, displayModeBar: false}, {compactTime: true, maxTicks: _forecastIsMobile ? 4 : 8, showRace: false});
   _bestForecastDrawing = drawing;
   drawing.then(() => {
     if (_bestForecastDrawing !== drawing) return;
@@ -839,7 +944,7 @@ function renderIconEpsCharts() {
   _renderEpsTwdChart();
 }
 
-function epsDirectionDegrees(values) {
+function unwrapWindDirections(values) {
   let previous = null;
   return values.map(value => {
     if (!Number.isFinite(value)) return null;
@@ -858,7 +963,7 @@ function _renderEpsTwsChart() {
 function _renderEpsTwdChart() {
   if (!_ensembleData) return;
   const {times, p50, p10_dev, p25_dev, p75_dev, p90_dev} = _ensembleData.twd;
-  const centre = epsDirectionDegrees(p50);
+  const centre = unwrapWindDirections(p50);
   const bands = [p10_dev, p25_dev, p75_dev, p90_dev].map(deviations =>
     deviations.map((value, i) => Number.isFinite(value) && Number.isFinite(centre[i]) ? centre[i] + value : null));
   renderEpsRibbon('fcIconEpsTwdChart', times, bands, centre, true);
@@ -1314,6 +1419,6 @@ function fcPlotTraces(traces, layout) {
     return {...trace, ...arrays, connectgaps: false};
   });
 }
-function fcLocalPlot(target, traces, layout, options) {
-  return appTime.plot(target, fcPlotTraces(traces, layout), layout, options);
+function fcLocalPlot(target, traces, layout, options, timeOptions) {
+  return appTime.plot(target, fcPlotTraces(traces, layout), layout, options, timeOptions);
 }

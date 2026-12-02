@@ -137,12 +137,12 @@
   .fc-controls .fc-status:empty { display: none; }
   .fc-controls .fc-status { margin: 0; }
   .overview-map-grid {
-    --overview-map-height: clamp(245px, 32vh, 344px);
+    --overview-map-height: clamp(320px, 46vh, 455px);
     align-items: start;
     padding-top: 17px;
   }
   .overview-map-grid:has(#overviewImagery:not([hidden])) {
-    grid-template-columns: minmax(0, 1.74fr) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
   }
   .overview-map-panel, #overviewImagery { display: grid; min-width: 0; align-content: start; }
   .overview-map-host #map, .overview-satellite-frame { border-radius: 8px; }
@@ -246,7 +246,12 @@
   .forecast-compare-options .fc-status { flex: 1 1 100%; margin: 0; }
   .forecast-compare-options .fc-status:empty { display: none; }
   .forecast-spread-switch { white-space: nowrap; }
-  #fcBestChart { margin-top: 3px; }
+  #fcBestChart {
+    margin-top: 8px;
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+  }
   #fcChartsEmpty { max-width: none; padding: 17px 0 8px; color: var(--ink-muted); }
   .overview-observations { margin-top: 12px; }
   .overview-observations .fc-now-stations { margin-inline: 0; }
@@ -293,6 +298,9 @@
   #tab-briefing .bf-library label { font-size: 12px; }
   #tab-briefing .bf-pressure-grid img, #tab-briefing #bfSatelliteFrame img { border-radius: 7px; }
 }
+@media screen and (min-width: 951px) {
+  .overview-map-grid { margin-inline: -16px; }
+}
 @media screen and (max-width: 950px) {
   :root { --workspace-width: calc(100% - 44px); }
   .header-row { gap: 16px; }
@@ -312,7 +320,8 @@
   .location-forecast-actions { align-items: start; justify-content: space-between; margin-top: 8px; }
   .location-forecast-actions .fc-freshness { margin: 0; }
   .overview-map-grid:has(#overviewImagery:not([hidden])) { grid-template-columns: minmax(0, 1fr); }
-  .overview-map-grid { --overview-map-height: 240px; gap: 11px; }
+  .overview-map-grid { --overview-map-height: clamp(280px, 38svh, 340px); gap: 13px; }
+  .overview-satellite-frame { height: auto; aspect-ratio: 4 / 3; }
   .map-time-toolbar { flex-wrap: wrap; }
   .map-time-toolbar .overview-pin-wind { flex-basis: 100%; }
   .forecast-view-heading { align-items: flex-start; }

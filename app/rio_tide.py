@@ -11,7 +11,6 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
-PAM_URL = "https://pam.marinha.mil.br/bg.html"
 TIDE_TABLE = "https://pam.marinha.mil.br/tabuamares/out_json/{year}/50140.json"
 _RIO = ZoneInfo("America/Sao_Paulo")
 _REGATTA_TABLE = Path(__file__).parent / "data" / "ilha_fiscal_ssl_2026.csv"
@@ -92,15 +91,4 @@ async def ilha_fiscal_tide(start_utc: datetime, end_utc: datetime) -> dict:
         "source": "Brazilian Navy CHM · Ilha Fiscal (predicted water level)",
         "tide_source_url": TIDE_TABLE.format(year=first_year),
         "tide_extremes": events,
-    }
-
-
-def guanabara_current() -> dict:
-    return {
-        "hours": [],
-        "current": {
-            "source": "Brazilian Navy PAM · ADCIRC Guanabara Bay",
-            "source_url": PAM_URL,
-            "status": "source_map",
-        },
     }

@@ -71,25 +71,33 @@ const appTime = (() => {
     return formatters.get(key);
   }
 
-  function plotTicks(times, range) {
+  function plotTicks(times, range, {compactTime, maxTicks}) {
     const values = range ? range.map(value => parse(value).getTime()) : times;
     if (!values.length || !values.every(Number.isFinite)) return {};
     const first = Math.min(...values);
     const last = Math.max(...values);
     const minutes = (last - first) / 60000;
     const intervals = [1, 5, 15, 30, 60, 120, 180, 240, 360, 720, 1440, 2880, 10080];
-    const step = (intervals.find(interval => interval >= minutes / 8) || Math.ceil(minutes / 8)) * 60000;
+    const intervalCount = minutes / maxTicks;
+    const step = (intervals.find(interval => interval >= intervalCount) || Math.ceil(intervalCount)) * 60000;
     const tickvals = [];
     for (let time = Math.ceil(first / step) * step; time <= last; time += step) tickvals.push(time);
     if (!tickvals.length) tickvals.push(first);
-    return {
-      tickmode: 'array',
-      tickvals,
-      ticktext: tickvals.map(time => `${format(time, {day: '2-digit', month: 'short'})}<br>${format(time, {hour: '2-digit', minute: '2-digit'})}`),
-    };
+    const date = time => format(time, {day: '2-digit', month: 'short'});
+    const multipleDays = date(first) !== date(last);
+    const offset = time => formatter({timeZoneName: 'shortOffset'}).formatToParts(parse(time))
+      .find(part => part.type === 'timeZoneName')?.value;
+    const showOffset = compactTime && offset(first) !== offset(last);
+    const clock = time => format(time, {hour: '2-digit', minute: '2-digit', ...(showOffset && {timeZoneName: 'shortOffset'})});
+    const ticktext = tickvals.map((time, index) => {
+      if (!compactTime) return `${date(time)}<br>${clock(time)}`;
+      const newDay = multipleDays && (!index || date(tickvals[index - 1]) !== date(time));
+      return newDay ? `${clock(time)}<br>${date(time)}` : clock(time);
+    });
+    return {tickmode: 'array', tickvals, ticktext};
   }
 
-  function plot(target, traces, layout, options) {
+  function plot(target, traces, layout, options, {compactTime = false, maxTicks = 8, showRace = true} = {}) {
     const graph = typeof target === 'string' ? document.getElementById(target) : target;
     const dates = [];
     const sampleDates = [];
@@ -109,7 +117,7 @@ const appTime = (() => {
       return {...trace, x, hovertext, hovertemplate: `%{hovertext}<br>${template}`};
     });
     const axis = layout.xaxis || {};
-    const race = graph?.id && /^fc(?:Best|Ensemble|IconEps|Temp|Precip|Gradient)/.test(graph.id)
+    const race = showRace && graph?.id && /^fc(?:Best|Ensemble|IconEps|Temp|Precip|Gradient)/.test(graph.id)
       ? globalThis.rioRaceForecastContext?.().active : null;
     const start = race ? Math.max(parse(race.start).getTime(), Math.min(...sampleDates)) : NaN;
     const end = race ? Math.min(parse(race.end).getTime(), Math.max(...sampleDates)) : NaN;
@@ -121,15 +129,15 @@ const appTime = (() => {
     }] : layout.shapes;
     const xaxis = {
       ...axis, type: 'date',
-      title: {...axis.title, text: `Time (${label()})`},
+      title: {...axis.title, text: compactTime ? label() : `Time (${label()})`},
       hoverformat: '%d %b %H:%M UTC',
-      ...plotTicks(dates, axis.range),
+      ...plotTicks(dates, axis.range, {compactTime, maxTicks}),
     };
     const update = event => {
       const range = event['xaxis.range'] ||
         (event['xaxis.range[0]'] != null ? [event['xaxis.range[0]'], event['xaxis.range[1]']] : null);
       if (range || event['xaxis.autorange']) {
-        const ticks = plotTicks(dates, range);
+        const ticks = plotTicks(dates, range, {compactTime, maxTicks});
         if (ticks.tickvals) Plotly.relayout(graph, {'xaxis.tickvals': ticks.tickvals, 'xaxis.ticktext': ticks.ticktext});
       }
     };

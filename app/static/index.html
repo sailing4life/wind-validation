@@ -7,8 +7,8 @@
   <link rel="stylesheet" href="/static/styles.css?v=51" />
   <link rel="stylesheet" href="/static/overview_imagery.css?v=3" />
   <link rel="stylesheet" href="/static/overview_observations.css?v=2" />
-  <link rel="stylesheet" href="/static/workspace.css?v=2" />
-  <link rel="stylesheet" href="/static/briefing_workspace.css?v=2" />
+  <link rel="stylesheet" href="/static/workspace.css?v=3" />
+  <link rel="stylesheet" href="/static/briefing_workspace.css?v=3" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin=""/>
 </head>
 <body>
@@ -663,8 +663,13 @@
             <!-- 5 · Current & waves (evidence only) -->
             <div id="bfCurrentHome">
               <div class="panel bf-section" id="bfCurrentPanel" style="display:none">
-                <div class="fc-chart-title"><span id="bfCurrentHeading">5 &middot; Ocean Current</span> <span id="bfCurrentMeta" class="bf-inline-meta"></span></div>
-                <div id="bfCurrentChart"></div>
+                <h3 class="fc-chart-title" id="bfCurrentHeading">5 &middot; Ocean Current</h3>
+                <section id="bfTideTable" class="bf-tide-section" aria-label="Ilha Fiscal tide predictions" hidden></section>
+                <section aria-label="Ocean current forecast">
+                  <p id="bfCurrentMeta" class="bf-water-context"></p>
+                  <p id="bfCurrentStatus" class="bf-water-context" role="status" hidden></p>
+                  <div id="bfCurrentChart" hidden></div>
+                </section>
                 <div id="bfCurrentLinks" class="rio-source-links"></div>
               </div>
             </div>
@@ -701,14 +706,14 @@
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script src="https://cdn.plot.ly/plotly-2.35.0.min.js"></script>
-  <script src="/static/timezone.js?v=3"></script>
+  <script src="/static/timezone.js?v=4"></script>
   <script src="/static/rio.js?v=2"></script>
   <script src="/static/overview_imagery.js?v=3"></script>
   <script src="/static/app.js?v=54"></script>
   <script src="/static/overview_map.js?v=6"></script>
-  <script src="/static/forecast.js?v=59"></script>
+  <script src="/static/forecast.js?v=60"></script>
   <script src="/static/weather.js?v=32"></script>
-  <script src="/static/briefing.js?v=50"></script>
+  <script src="/static/briefing.js?v=51"></script>
   <script src="/static/forecast_workspace.js?v=9"></script>
   <script src="/static/navigation.js?v=3"></script>
 </body>

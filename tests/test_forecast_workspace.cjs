@@ -37,6 +37,23 @@ test('Overview auto range focuses the race with context and allows a full foreca
   assert.equal(ctx.overviewForecastRange(times, 'all', race, now), null);
 });
 
+test('race chart compares directions across north and preserves the run marker provenance', () => {
+  const ctx = vm.createContext({fcPlotTime: Date.parse});
+  for (const name of ['unwrapWindDirections', 'overviewVisibleValues', 'overviewDirectionScale']) {
+    vm.runInContext(sourceFunction('forecast.js', name), ctx);
+  }
+  const x = ['2026-12-02T15:00:00Z', '2026-12-02T15:30:00Z', '2026-12-02T16:00:00Z'];
+  const lead = {x, y: [356, null, 2], yaxis: 'y2', legendgroup: 'lead-wind'};
+  const wrf = {x, y: [4, 10, 6], yaxis: 'y2', legendgroup: 'wrf'};
+  const run = {x: [x[1]], y: [10], customdata: ['00Z'], marker: {symbol: 'diamond'}, yaxis: 'y2', legendgroup: 'wrf'};
+  const result = ctx.overviewDirectionScale([wrf, lead, run], x.filter((_, i) => i !== 1).map(Date.parse));
+  assert.deepEqual(Array.from(result.traces[0].y), [364, 370, 366]);
+  assert.deepEqual(Array.from(result.traces[1].y), [356, null, 362]);
+  assert.deepEqual(Array.from(result.traces[2].y), [370]);
+  assert.deepEqual(Array.from(result.traces[2].customdata[0]), ['00Z', 10]);
+  assert.deepEqual(Array.from(result.axis.ticktext), ['345°', '0°', '15°']);
+});
+
 test('briefing accepts UTC, explicit offsets and legacy timestamps without shifting instants', () => {
   const ctx = vm.createContext({});
   vm.runInContext(sourceFunction('briefing.js', 'bfParseUtc'), ctx);

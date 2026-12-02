@@ -1205,15 +1205,16 @@ async def ocean_current(
     hours: int   = Query(48,  ge=1,      le=120),
     start_utc: datetime | None = Query(None),
     end_utc: datetime | None = Query(None),
+    tide_padding_hours: int = Query(0, ge=0, le=12),
 ) -> dict:
-    """Fetch hourly ocean current (speed in kt + direction).
+    """Fetch ocean current (speed in kt + direction toward).
 
-    Uses the high-resolution SHOM tidal atlas when the point falls inside its
-    coverage (Le Croisic - Loire estuary); falls back to Open-Meteo's global
-    ocean model everywhere else, and if the SHOM path itself fails.
+    Rio combines ADCIRC forecasts with Ilha Fiscal tidal extremes. Other
+    locations use the SHOM atlas in its coverage area, or Open-Meteo.
     """
     if is_rio_bay(lat, lon):
-        from .rio_tide import guanabara_current, ilha_fiscal_tide
+        from .rio_current import guanabara_current
+        from .rio_tide import ilha_fiscal_tide
 
         if (start_utc is None) != (end_utc is None):
             raise HTTPException(status_code=422, detail="Provide both start_utc and end_utc")
@@ -1224,8 +1225,13 @@ async def ocean_current(
             raise HTTPException(status_code=422, detail="Tide window requires a timezone offset")
         if not timedelta(0) < end_utc - start_utc <= timedelta(hours=120):
             raise HTTPException(status_code=422, detail="Tide window must span up to 120 hours")
-        tide = await ilha_fiscal_tide(start_utc.astimezone(UTC), end_utc.astimezone(UTC))
-        return {"region": "rio", **tide, **guanabara_current()}
+        start, end = start_utc.astimezone(UTC), end_utc.astimezone(UTC)
+        margin = timedelta(hours=tide_padding_hours)
+        tide, current = await asyncio.gather(
+            ilha_fiscal_tide(start - margin, end + margin),
+            guanabara_current(lat, lon, start, end),
+        )
+        return {"region": "rio", **tide, **current}
 
     from .currents_atlas import in_coverage  # noqa: PLC0415
 
