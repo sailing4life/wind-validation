@@ -1,6 +1,7 @@
 from base64 import b64decode
 from datetime import UTC, datetime
 from hashlib import sha256
+import json
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -167,6 +168,57 @@ def test_regional_gribs_are_map_only_and_return_native_click_values(tmp_path, mo
         assert sample.json()["latitudes"] == [-22.9]
         assert len(sample.json()["longitudes"]) == 1
         assert client.get("/api/grib/map-grid", params={**params, "lat": -25}).status_code == 404
+
+    store.save_forecasts.assert_not_called()
+    store.list_locations.assert_not_called()
+
+
+def test_fuxi_gribs_are_independently_selectable_and_keep_the_original(tmp_path, monkeypatch):
+    monkeypatch.setattr(main.SETTINGS, "ingest_token", "test-ingest-token")
+    monkeypatch.setattr(main, "WRF_GRIB_DIR", tmp_path)
+    store = Mock(enabled=True)
+    monkeypatch.setattr(main, "store", store)
+    client = TestClient(main.app)
+    models = {
+        "fuxicfd_baai_150m": (0.001462, 0.001347),
+        "fuxicfd_baan_30m": (0.000292, 0.000269),
+    }
+
+    for model, (dx, dy) in models.items():
+        grid = {
+            "latitudeOfFirstGridPointInDegrees": -22.9,
+            "latitudeOfLastGridPointInDegrees": -22.9 - dy,
+            "longitudeOfFirstGridPointInDegrees": 316.8,
+            "longitudeOfLastGridPointInDegrees": 316.8 + 2 * dx,
+            "iDirectionIncrementInDegrees": dx,
+            "jDirectionIncrementInDegrees": dy,
+        }
+        data = grib_run(grid=grid, leads=(0, 60))
+        headers = {"X-Ingest-Token": "test-ingest-token"}
+        tile = model.removeprefix("fuxicfd_")
+        files = {"file": (f"rio_20261130_06Z_arpege_fuxi_{tile}_wind10m.grib2", data)}
+        wrong_model = next(other for other in models if other != model)
+        url = f"/api/forecasts/push-grib/{model}"
+        assert client.post(f"/api/forecasts/push-grib/{wrong_model}", files=files, headers=headers).status_code == 400
+        response = client.post(url, files=files, headers=headers)
+        assert response.status_code == 200, response.text
+        run = response.json()
+        assert run["model_id"] == model
+        assert client.post(url, files=files, headers=headers).json() == run
+        assert wrf_archive.wrf_grib_path(tmp_path, run["run_id"]).read_bytes() == data
+        # Replay an existing receipt created before the dedicated FuXi models existed.
+        manifest = tmp_path / run["run_id"] / "manifest.json"
+        manifest.write_text(json.dumps({**run, "model_id": "wrf_rio"}))
+        assert client.post(url, files=files, headers=headers).json() == run
+
+        coords = {"lat": -22.9 - dy / 2, "lon": -43.2 + dx}
+        request = {**coords, "model_id": model}
+        assert client.get("/api/grib/map-runs", params=request).json() == [run]
+        frame = client.get("/api/wrf/wind-grid", params={
+            **request, "run_id": run["run_id"], "time_utc": "2026-11-30T06:00:00Z",
+        })
+        assert frame.status_code == 200, frame.text
+        assert frame.json()["model_id"] == model
 
     store.save_forecasts.assert_not_called()
     store.list_locations.assert_not_called()

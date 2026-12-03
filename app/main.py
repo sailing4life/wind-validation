@@ -21,7 +21,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from .catalog import (
-    NATIVE_WRF_MODEL_IDS, RETIRED_WRF_3KM_ID, RIO_PUSH_MODEL_IDS, WRF_1KM_ID, WRF_MAP_MODEL_IDS, catalog_as_dict,
+    GRIB_MAP_MODEL_IDS, NATIVE_WRF_MODEL_IDS, RETIRED_WRF_3KM_ID, RIO_PUSH_MODEL_IDS, WRF_1KM_ID, catalog_as_dict,
 )
 from .config import SETTINGS
 from .domain import ForecastValue
@@ -238,11 +238,29 @@ async def push_forecasts(payload: ForecastPushRequest, x_ingest_token: str = Hea
 def push_wrf_grib(
     background_tasks: BackgroundTasks, file: UploadFile = File(...), x_ingest_token: str = Header(default=""),
 ) -> dict:
+    return _push_native_grib(background_tasks, file, x_ingest_token)
+
+
+@app.post("/api/forecasts/push-grib/{model_id}")
+def push_named_grib(
+    model_id: str, background_tasks: BackgroundTasks, file: UploadFile = File(...),
+    x_ingest_token: str = Header(default=""),
+) -> dict:
+    return _push_native_grib(background_tasks, file, x_ingest_token, model_id)
+
+
+def _push_native_grib(
+    background_tasks: BackgroundTasks, file: UploadFile, ingest_token: str, model_id: str | None = None,
+) -> dict:
     from .wrf_archive import import_wrf_grib
 
-    _require_ingest_token(x_ingest_token)
+    _require_ingest_token(ingest_token)
+    if model_id is not None and model_id not in GRIB_MAP_MODEL_IDS:
+        raise HTTPException(status_code=422, detail="Choose a supported GRIB model.")
     try:
-        archive = import_wrf_grib(file.file, file.filename or "wrf.grib2", WRF_GRIB_DIR)
+        archive = import_wrf_grib(
+            file.file, file.filename or "wrf.grib2", WRF_GRIB_DIR, declared_model=model_id,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except OSError as exc:
@@ -324,8 +342,8 @@ def read_wrf_wind_grid(
     time_utc: datetime | None = Query(None),
     run_id: str | None = Query(None, pattern=r"^[a-f0-9]{64}$"),
 ) -> dict:
-    if model_id not in WRF_MAP_MODEL_IDS:
-        raise HTTPException(status_code=422, detail="Choose a native WRF model.")
+    if model_id not in GRIB_MAP_MODEL_IDS:
+        raise HTTPException(status_code=422, detail="Choose an archived GRIB model.")
     from eccodes import CodesInternalError
 
     from .wrf_wind_grid import wrf_wind_grid

@@ -293,7 +293,14 @@
                   <summary>GRIB layers</summary>
                   <div class="overview-wrf-toolbar">
                     <label class="overview-wrf-toggle"><input id="overviewWrfToggle" type="checkbox" checked> Model layer</label>
-                    <label>Grid <select id="overviewWrfModel"><option value="wrf_rio">1 km</option><option value="wrf_333m">333 m</option><option value="wrf_3km">3 km</option><option value="wrf_9km">9 km</option></select></label>
+                    <label>Model <select id="overviewWrfModel">
+                      <option value="wrf_rio">WRF 1 km</option>
+                      <option value="wrf_333m">WRF 333 m</option>
+                      <option value="wrf_3km">WRF 3 km</option>
+                      <option value="wrf_9km">WRF 9 km</option>
+                      <option value="fuxicfd_baai_150m">FuXi-CFD Bay 150 m</option>
+                      <option value="fuxicfd_baan_30m">FuXi-CFD Course 30 m</option>
+                    </select></label>
                     <label id="overviewWrfRunLabel">Run <select id="overviewWrfRun"><option value="">Auto</option></select></label>
                     <label>Field <select id="overviewWrfField"><option value="wind">Wind · 10 m</option></select></label>
                     <label>Time <select id="overviewWrfTime" disabled><option value="">Follow map time</option></select></label>
@@ -788,7 +795,7 @@
   <script src="/static/rio.js?v=2"></script>
   <script src="/static/overview_imagery.js?v=5"></script>
   <script src="/static/app.js?v=56"></script>
-  <script src="/static/overview_map.js?v=13"></script>
+  <script src="/static/overview_map.js?v=14"></script>
   <script src="/static/tidetech_currents.js?v=3"></script>
   <script src="/static/forecast.js?v=63"></script>
   <script src="/static/weather.js?v=32"></script>

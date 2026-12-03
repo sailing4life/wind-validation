@@ -16,7 +16,7 @@ from typing import BinaryIO, Iterable
 import eccodes
 import numpy as np
 
-from .catalog import NATIVE_WRF_MODEL_IDS, WRF_1KM_ID, WRF_3KM_ID, WRF_9KM_ID, WRF_333M_ID
+from .catalog import FUXI_GRIB_SPACING_KM, NATIVE_WRF_MODEL_IDS, WRF_1KM_ID, WRF_3KM_ID, WRF_9KM_ID, WRF_333M_ID
 from .domain import ForecastValue
 from .geo import haversine_km, in_bbox
 
@@ -29,6 +29,7 @@ _MAX_MESSAGES = 4096
 _CHUNK_BYTES = 1024 * 1024
 _GRIB_FILENAME = "forecast.grib"
 _RUN_ID = re.compile("[a-f0-9]{64}")
+_FUXI_FILENAME = re.compile(r"(?:rio_\d{8}_\d{2}Z_)?arpege_fuxi_(baai_150m|baan_30m)_wind10m\.grib2")
 _SUFFIXES = {".grb", ".grib", ".grb2", ".grib2"}
 _FIELDS = {
     ("10u", "heightAboveGround", 10): "u10",
@@ -121,7 +122,7 @@ def _grid(message) -> tuple:
     return grid
 
 
-def _model_id_for_grid(shape: list[int], bbox: dict[str, float]) -> str:
+def _model_id_for_grid(shape: list[int], bbox: dict[str, float], declared_model: str | None = None) -> str:
     nj, ni = shape
     lat = (bbox["min_lat"] + bbox["max_lat"]) / 2
     lon = (bbox["min_lon"] + bbox["max_lon"]) / 2
@@ -129,6 +130,11 @@ def _model_id_for_grid(shape: list[int], bbox: dict[str, float]) -> str:
     dj = (bbox["max_lat"] - bbox["min_lat"]) / (nj - 1)
     dx = haversine_km(lat, lon, lat, lon + di)
     dy = haversine_km(lat, lon, lat + dj, lon)
+    if declared_model in FUXI_GRIB_SPACING_KM:
+        spacing = FUXI_GRIB_SPACING_KM[declared_model]
+        if not all(math.isclose(step, spacing, rel_tol=0.1) for step in (dx, dy)):
+            raise ValueError(f"The GRIB grid spacing does not match {declared_model}.")
+        return declared_model
     # Allow for conversion from the WRF nest to a regular lat/lon export.
     for lower, upper, model in ((0.28, 0.39, WRF_333M_ID), (2, 4, WRF_3KM_ID), (6, 12, WRF_9KM_ID)):
         if lower <= dx <= upper and lower <= dy <= upper:
@@ -136,7 +142,12 @@ def _model_id_for_grid(shape: list[int], bbox: dict[str, float]) -> str:
     return WRF_1KM_ID
 
 
-def _inspect(path: Path) -> dict:
+def _fuxi_model_from_filename(filename: str) -> str | None:
+    match = _FUXI_FILENAME.fullmatch(filename)
+    return f"fuxicfd_{match[1]}" if match else None
+
+
+def _inspect(path: Path, declared_model: str | None = None) -> dict:
     geometry = None
     initialization = None
     fields_by_time: dict[datetime, set[str]] = defaultdict(set)
@@ -175,7 +186,7 @@ def _inspect(path: Path) -> dict:
         "max_lon": max(_longitude(lon_first), _longitude(lon_last)),
     }
     return {
-        "model_id": _model_id_for_grid(grid_shape, bbox),
+        "model_id": _model_id_for_grid(grid_shape, bbox, declared_model),
         "run_time_utc": _iso(initialization),
         "first_valid_time_utc": valid_times[0],
         "last_valid_time_utc": valid_times[-1],
@@ -195,8 +206,12 @@ def wrf_grib_metadata(root: Path, run_id: str) -> dict | None:
         if (meta["run_id"] == run_id and meta["size_bytes"] == (directory / _GRIB_FILENAME).stat().st_size
                 and "run_time_utc" in meta):
             if meta.get("model_id") in {None, WRF_1KM_ID}:
-                # Older manifests classified regional grids as WRF 1 km.
-                meta["model_id"] = _model_id_for_grid(meta["grid_shape"], meta["coverage_bbox"])
+                # Older manifests classified regional and FuXi grids as WRF 1 km.
+                source = _fuxi_model_from_filename(meta.get("filename", ""))
+                try:
+                    meta["model_id"] = _model_id_for_grid(meta["grid_shape"], meta["coverage_bbox"], source)
+                except ValueError:
+                    meta["model_id"] = _model_id_for_grid(meta["grid_shape"], meta["coverage_bbox"])
             return meta
     except (OSError, ValueError, KeyError, TypeError, ZeroDivisionError):
         pass
@@ -212,7 +227,7 @@ def list_wrf_gribs(root: Path) -> list[dict]:
     return sorted((run for run in runs if run), key=lambda run: (run["run_time_utc"], run["fetched_at_utc"]), reverse=True)
 
 
-def import_wrf_grib(file: BinaryIO, filename: str, root: Path) -> dict:
+def import_wrf_grib(file: BinaryIO, filename: str, root: Path, *, declared_model: str | None = None) -> dict:
     """Validate an original GRIB, then atomically publish it with its metadata."""
     filename = Path(filename.replace("\\", "/")).name.strip()
     if Path(filename).suffix.lower() not in _SUFFIXES or len(filename) > 240 or not filename.isprintable():
@@ -236,11 +251,15 @@ def import_wrf_grib(file: BinaryIO, filename: str, root: Path) -> dict:
         run_id = digest.hexdigest()
         existing = wrf_grib_metadata(root, run_id)
         if existing is not None:
+            if declared_model is not None and existing["model_id"] != declared_model:
+                raise ValueError("This GRIB already belongs to a different model.")
             return existing
         try:
-            metadata = _inspect(path)
+            metadata = _inspect(path, declared_model or _fuxi_model_from_filename(filename))
         except eccodes.CodesInternalError as exc:
             raise ValueError("The GRIB file is incomplete or unreadable.") from exc
+        if declared_model is not None and metadata["model_id"] != declared_model:
+            raise ValueError(f"The GRIB grid spacing does not match {declared_model}.")
         metadata.update(run_id=run_id, filename=filename, size_bytes=size, fetched_at_utc=_iso(datetime.now(UTC)))
         with (staging / "manifest.json").open("w", encoding="utf-8") as target:
             json.dump(metadata, target)
@@ -253,6 +272,8 @@ def import_wrf_grib(file: BinaryIO, filename: str, root: Path) -> dict:
             existing = wrf_grib_metadata(root, run_id)
             if existing is None:
                 raise
+            if declared_model is not None and existing["model_id"] != declared_model:
+                raise ValueError("This GRIB already belongs to a different model.") from None
             return existing
         return metadata
 

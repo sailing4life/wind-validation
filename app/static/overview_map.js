@@ -20,7 +20,10 @@ globalThis.overviewMap = (() => {
   const wrfStatus = document.getElementById('overviewWrfStatus');
   const wrfLegend = document.getElementById('overviewWrfLegend');
   const mapHint = document.getElementById('overviewMapHint');
-  const wrfNames = {wrf_rio: 'WRF 1 km', wrf_333m: 'WRF 333 m', wrf_3km: 'WRF 3 km', wrf_9km: 'WRF 9 km'};
+  const gribModelNames = {
+    wrf_rio: 'WRF 1 km', wrf_333m: 'WRF 333 m', wrf_3km: 'WRF 3 km', wrf_9km: 'WRF 9 km',
+    fuxicfd_baai_150m: 'FuXi-CFD Bay 150 m', fuxicfd_baan_30m: 'FuXi-CFD Course 30 m',
+  };
   const wrfColours = [[220, 239, 233], [117, 196, 210], [85, 184, 129], [241, 163, 68], [200, 95, 94]];
   const cloudColours = [[211, 228, 238], [177, 196, 219], [135, 155, 194], [95, 110, 166], [60, 67, 117]];
   const tempColours = [[65, 98, 176], [106, 192, 220], [236, 234, 162], [238, 158, 66], [176, 51, 61]];
@@ -369,7 +372,7 @@ globalThis.overviewMap = (() => {
 
   function showWrfStatus(grid) {
     if (!wrfStatus) return;
-    const name = wrfNames[grid.model_id] || gribUploads.get(wrfModel?.value) || 'GRIB';
+    const name = gribModelNames[grid.model_id] || gribUploads.get(wrfModel?.value) || 'GRIB';
     const interval = grid.interval_start_utc ? ` · mean since ${appTime.format(grid.interval_start_utc)}` : '';
     const reading = diagnosticPinReading(grid);
     wrfStatus.textContent = `${name} · ${appTime.format(grid.time_utc)} · ${appTime.label()} · run ${appTime.format(grid.run_time_utc)}${interval}${reading}`;
@@ -412,7 +415,7 @@ globalThis.overviewMap = (() => {
     const reading = cardText('p', '', grid ? 'Reading the native GRIB…' : 'No GRIB grid at the selected time.');
     body.append(reading);
     if (grid) {
-      const name = wrfNames[grid.model_id] || gribUploads.get(grid.model_id) || 'GRIB';
+      const name = gribModelNames[grid.model_id] || gribUploads.get(grid.model_id) || 'GRIB';
       appendLine(body, [name, gribFields[field][0], appTime.format(grid.time_utc)].join(' · '), 'small');
     }
     const usePoint = cardText('button', 'overview-map-history', 'Set forecast point here');
@@ -523,7 +526,7 @@ globalThis.overviewMap = (() => {
   }
 
   async function loadGribRuns(pos, model) {
-    if (!wrfRun || !wrfControls.open || !wrfNames[model]) return;
+    if (!wrfRun || !wrfControls.open || !gribModelNames[model]) return;
     const key = new URLSearchParams({lat: pos[0], lon: pos[1], model_id: model}).toString();
     if (gribRunsKey === key || runRequest === key) return;
     runRequest = key;
@@ -586,7 +589,7 @@ globalThis.overviewMap = (() => {
       publishTimeline();
       return;
     }
-    const nativeModels = forecast?.models?.filter(model => wrfNames[model.model_id] && model.native_grib_id) || [];
+    const nativeModels = forecast?.models?.filter(model => gribModelNames[model.model_id] && model.native_grib_id) || [];
     const preferred = nativeModels.find(model => model.model_id === 'wrf_rio') || nativeModels[0];
     if (wrfModel && !wrfModelChosen && preferred && wrfModel.value !== preferred.model_id) {
       wrfModel.value = preferred.model_id;
@@ -667,7 +670,7 @@ globalThis.overviewMap = (() => {
         }
         if (wrfStatus) wrfStatus.textContent = diagnostic
           ? `No ${gribFields[layer][0].toLowerCase()} frame for this time and area.`
-          : `No archived ${wrfNames[model]} wind for this time and area.`;
+          : `No archived ${gribModelNames[model]} wind for this time and area.`;
         return;
       }
       if (!response.ok) throw new Error('WRF request failed.');
@@ -1089,7 +1092,7 @@ globalThis.overviewMap = (() => {
     if (!hour) return null;
     const adjusted = model === blend || model === forecastReference;
     return {
-      hour, name: model === blend ? 'Calibrated blend' : wrfNames[model.model_id] || modelNames[model.model_id] || model.model_id,
+      hour, name: model === blend ? 'Calibrated blend' : gribModelNames[model.model_id] || modelNames[model.model_id] || model.model_id,
       speed: windSpeed(adjusted ? hour.corrected_ws_ms ?? hour.ws_ms : hour.ws_ms),
       direction: adjusted ? hour.corrected_wd_deg ?? hour.wd_deg : hour.wd_deg,
       gust: windSpeed(adjusted ? hour.corrected_gust_ms ?? hour.gust_ms : hour.gust_ms),
