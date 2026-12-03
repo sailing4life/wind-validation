@@ -274,3 +274,85 @@ def test_late_fuxi_is_visible_but_retired_wrf_is_omitted(monkeypatch):
     assert model.model_id == "fuxicfd_rio" and model.comparison_only and model.retrospective
     assert model.run_time_utc == run and model.fetched_at_utc == imported
     assert [hour.time_utc for hour in model.hours] == [earlier, NOW]
+
+
+@pytest.mark.parametrize(("qualifies", "missing_hourly_grid"), [(False, False), (True, False), (True, True)])
+def test_rio_blend_uses_only_proven_and_timely_local_models(monkeypatch, qualifies, missing_hourly_grid):
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            current = NOW + timedelta(minutes=10)
+            return current.astimezone(tz) if tz is not None else current.replace(tzinfo=None)
+
+    monkeypatch.setattr("app.services.datetime", FixedClock)
+    monkeypatch.setattr("app.services.fetch_eps_sigma", lambda *args: {})
+    monkeypatch.setattr(ValidationService, "_calibrate_member_hour", lambda *args: {"status": "insufficient_history"})
+    global_id = "ecmwf_global"
+    local_ids = ("wrf_rio", "wrf_333m", "fuxicfd_rio")
+    speeds = dict(zip((global_id, *local_ids), (10.0, 5.0, 6.0, 7.0), strict=True))
+    airport = RIO_METAR_STATIONS[0]
+    future = NOW + timedelta(hours=1)
+    half_hour = NOW + timedelta(minutes=30)
+    initialization = NOW - timedelta(hours=3)
+    fetched = NOW + timedelta(minutes=5)
+
+    def pair(hour, speed):
+        when = NOW - timedelta(hours=hour)
+        run = when - timedelta(hours=4)
+        return {
+            "station_id": airport.station_id, "station_source": airport.source,
+            "station_type": airport.station_type, "station_lat": airport.lat, "station_lon": airport.lon,
+            "run_time_utc": run, "fetched_at_utc": run + timedelta(hours=1),
+            "valid_time_utc": when, "obs_time_utc": when, "run_time_source": "source",
+            "model_u": 0.0, "model_v": -speed, "obs_u": 0.0, "obs_v": -4.0,
+            "local_solar_hour": when.hour, "lead_hours": 4,
+        }
+
+    def evidence(model_id, *_):
+        good = [pair(hour, speeds[model_id]) for hour in range(1, 31)]
+        if qualifies or model_id == global_id:
+            return good
+        late = {**good[-1], "fetched_at_utc": good[-1]["valid_time_utc"] + timedelta(minutes=10)}
+        unknown = {**pair(31, speeds[model_id]), "fetched_at_utc": None}
+        return [*good[:-1], late, unknown, good[0], pair(49, speeds[model_id])]
+
+    archives = [
+        ForecastValue(mid, initialization, time, *RIO, 0, -speeds[mid], fetched_at_utc=fetched)
+        for mid in local_ids for time in (NOW, half_hour, future)
+        if not (missing_hourly_grid and mid == "wrf_333m" and time == future)
+    ]
+    store = SimpleNamespace(
+        save_forecasts=Mock(),
+        recent_forecast_observation_pairs=evidence,
+        load_forecasts=lambda mids, start, end, *args, **kwargs: [
+            row for row in archives if row.model_id in mids and start <= row.valid_time_utc <= end
+        ],
+    )
+    adapter = SimpleNamespace(fetch_forecast_with_extras=lambda model, *args: [
+        ForecastValue(global_id, initialization, time, *RIO, 0, -speeds[global_id])
+        for time in (NOW, future) if model.model_id == global_id
+    ])
+    service = ValidationService(InMemoryRepository(), SimpleNamespace(), adapter, Settings(), store=store)
+    monkeypatch.setattr(service, "_prepare_forecast_context", lambda *args: {
+        "weights": {global_id: 1.0}, "winner_model_id": global_id, "samples": {},
+    })
+    response = ForecastResponse.model_validate(service.forecast_point(*RIO, "", 0, None, 2))
+    eligibility = response.calibration["rio_blend_eligibility"]
+    assert set(eligibility) == set(local_ids)
+    assert all(row["n_samples"] == (30 if qualifies else 29) for row in eligibility.values())
+    assert all(row["eligible"] is qualifies for row in eligibility.values())
+    weights = response.calibration["weights"]
+    members = {global_id, *local_ids} if qualifies else {global_id}
+    if missing_hourly_grid:
+        members.remove("wrf_333m")
+    assert set(weights) == members
+    assert sum(weights.values()) == pytest.approx(1.0)
+    assert [hour.time_utc for hour in response.blend.hours] == [NOW, future]
+    assert response.blend.hours[0].ws_ms == pytest.approx(speeds[global_id])
+    assert response.blend.hours[1].ws_ms == pytest.approx(sum(weights[mid] * speeds[mid] for mid in weights))
+    for model in response.models:
+        if model.model_id in local_ids:
+            active = model.model_id in members
+            assert model.comparison_only is not active
+            assert model.retrospective
+            assert all(hour.blend_member is (active and hour.time_utc == future) for hour in model.hours)

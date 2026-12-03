@@ -39,6 +39,7 @@ def archive_service(tmp_path, monkeypatch):
     legacy = [point(NOW - timedelta(hours=1), NOW, 9)]
     store = SimpleNamespace(
         save_forecasts=Mock(), save_observations=Mock(), save_forecast_observation_pairs=Mock(),
+        recent_forecast_observation_pairs=lambda *args: [],
         load_forecasts=lambda ids, start, end, *args, **kwargs: [
             row for row in legacy if row.model_id in ids and start <= row.valid_time_utc <= end
         ],
@@ -117,6 +118,7 @@ def test_validation_collocates_native_samples_without_hindsight(archive_service,
 
 def test_native_wrf_resolutions_keep_separate_forecast_and_analysis(archive_service, monkeypatch):
     service, store, _ = archive_service
+    service.settings.min_samples = 2
     setup = {"wrf_rio": ("coarse", 4), "wrf_333m": ("fine", 7)}
     service.repo.models = [model for model in default_model_catalog() if model.model_id in setup]
     init = NOW - timedelta(hours=6)

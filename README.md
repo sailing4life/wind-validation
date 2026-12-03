@@ -297,5 +297,9 @@ respectively `wrf_rio` or `fuxicfd_rio` as `model_id`. The payload includes
 and `v10` in m/s (positive east and north). Include the selected course and
 any desired observation sites, sampled at their coordinates. Rio point
 comparisons allow up to 100 m between the requested point and stored sample.
-The external runs appear as raw comparison series and are excluded from the
-operational blend.
+FuXi-CFD, WRF 1 km and WRF 333 m become eligible for the Rio blend once
+they have 30 timely station-hour verification pairs in the last 48 hours.
+Each pair requires a recorded receipt by both the forecast valid time and
+the observation time. For admitted models, weights use inverse squared
+wind-vector error and are renormalized for the sources available each hour.
+The verification panel shows eligibility and the models currently in the blend.

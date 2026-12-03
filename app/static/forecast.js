@@ -47,9 +47,11 @@ const LIGHT_YAXIS = (title) => ({ title, gridcolor: '#e2e8f0', tickfont: { color
 const FC_COLORS = ['#2563eb', '#16a34a', '#dc2626', '#d97706', '#7c3aed', '#0891b2', '#be185d'];
 
 function forecastComparisonSeries() {
-  const imported = forecastData?.imported_comparisons || [];
+  const models = forecastData?.models || [];
+  const members = new Set(models.filter(model => !model.comparison_only).map(model => model.model_id));
+  const imported = (forecastData?.imported_comparisons || []).filter(model => !members.has(model.model_id));
   const importedIds = new Set(imported.map(model => model.model_id));
-  return [...(forecastData?.models || []).filter(model => !importedIds.has(model.model_id)), ...imported];
+  return [...models.filter(model => !importedIds.has(model.model_id)), ...imported];
 }
 
 function comparisonSeriesLabel(series) {
@@ -118,7 +120,7 @@ const overviewHiddenModelIds = new Set();
 const overviewModelNames = {
   ecmwf_global: 'ECMWF IFS', gfs_global: 'GFS', icon_global: 'ICON Global', icon_eu: 'ICON EU',
   arome_hd: 'AROME', arpege: 'ARPEGE', harmonie_eu: 'HARMONIE Europe', icon_it: 'ICON Italy',
-  wrf_rio: 'WRF 1 km', wrf_333m: 'WRF 333 m',
+  wrf_rio: 'WRF 1 km', wrf_333m: 'WRF 333 m', fuxicfd_rio: 'FuXi-CFD',
 };
 const overviewModelName = model => overviewModelNames[model?.model_id] || model?.provider || model?.model_id || 'Forecast';
 
@@ -805,12 +807,18 @@ function renderVerification() {
   const el = document.getElementById('fcVerification');
   if (!panel || !el) return;
   const c = forecastData?.calibration || {};
+  const weights = c.weights || {};
+  const rioEvidence = Object.entries(c.rio_blend_eligibility || {}).map(([id, evidence]) => {
+    const status = weights[id] > 0 ? 'in blend' : evidence.eligible ? 'awaiting hourly coverage' : 'collecting evidence';
+    return `${overviewModelName({model_id: id})} · ${evidence.n_samples}/${evidence.min_samples} timely pairs · ${status}`;
+  });
+  const participation = rioEvidence.length
+    ? `<p class="fc-status">Rio blend · ${fcEscape(rioEvidence.join(' | '))}</p>` : '';
   panel.style.display = '';
   if (c.status === 'insufficient_history') {
-    el.innerHTML = `<p class="fc-status">Insufficient local history (n=${c.n_effective ?? 0}). Best Forecast remains raw; ICON-EPS p10–p90 is shown separately.</p>`;
+    el.innerHTML = `<p class="fc-status">Insufficient local history (n=${c.n_effective ?? 0}). Best Forecast remains raw; ICON-EPS p10–p90 is shown separately.</p>${participation}`;
     return;
   }
-  const weights = c.weights || {};
   const weightsLabel = Object.entries(weights).sort((a, b) => b[1] - a[1])
     .map(([id, w]) => `${id} ${(w * 100).toFixed(0)}%`).join(' + ') || '—';
   const uncertaintyText = {
@@ -818,6 +826,7 @@ function renderVerification() {
   }[c.uncertainty_source] || 'historical local-hour, regime and lead-matched residuals; recent bias correction fades with lead time';
   el.innerHTML = `<div class="meta-row"><span class="meta-label">Status:</span> ${fcEscape(c.status || "unknown")} &nbsp; <span class="meta-label">Band evidence (n eff.):</span> ${c.n_effective}</div>
     <div class="meta-row"><span class="meta-label">Method:</span> inverse-MSE blend of calibrated models &nbsp; <span class="meta-label">Weights:</span> ${fcEscape(weightsLabel)}</div>
+    ${participation}
     <div class="meta-row"><span class="meta-label">Uncertainty:</span> ${uncertaintyText}.</div>
     <div id="fcErrorProfile" class="fc-error-profile" aria-label="Historical error profile by forecast hour"></div>
     <section class="fc-adjustments" aria-labelledby="fcAdjustmentsTitle">
@@ -844,7 +853,7 @@ function fcRawBlendSpeed(timeIso, weights) {
   let sumU = 0, sumV = 0, total = 0;
   for (const [modelId, weight] of Object.entries(weights)) {
     const hour = forecastData?.models?.find(m => m.model_id === modelId)?.hours?.find(h => h.time_utc === timeIso);
-    if (!hour || hour.ws_ms == null || hour.wd_deg == null) continue;
+    if (!hour || hour.blend_member === false || hour.ws_ms == null || hour.wd_deg == null) continue;
     const theta = hour.wd_deg * Math.PI / 180;
     sumU += weight * (-hour.ws_ms * Math.sin(theta));
     sumV += weight * (-hour.ws_ms * Math.cos(theta));
@@ -875,7 +884,8 @@ function renderModelAdjustments() {
     const blendDelta = rawBlend != null && blendCorrected != null ? (blendCorrected - rawBlend) * MS_TO_KT : null;
     const cells = [`<td class="fc-time">${label}</td>`, fcAdjustmentCell(blendDelta, rawBlend, blendCorrected, null, 'Blend')];
     ids.forEach(id => {
-      const hour = forecastData.models.find(m => m.model_id === id)?.hours?.find(h => h.time_utc === blendHour.time_utc);
+      const forecastHour = forecastData.models.find(m => m.model_id === id)?.hours?.find(h => h.time_utc === blendHour.time_utc);
+      const hour = forecastHour?.blend_member === false ? null : forecastHour;
       const corrected = hour?.corrected_ws_ms ?? hour?.ws_ms;
       const delta = hour?.ws_ms != null && corrected != null ? (corrected - hour.ws_ms) * MS_TO_KT : null;
       const dirShift = fcDirectionShift(hour?.wd_deg, hour?.corrected_wd_deg ?? hour?.wd_deg);

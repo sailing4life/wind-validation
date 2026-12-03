@@ -7,6 +7,7 @@ import os
 from datetime import date, datetime, timedelta
 from typing import Iterable
 
+from .catalog import RIO_PUSH_MODEL_IDS
 from .domain import ForecastValue, Observation
 
 logger = logging.getLogger("wind_validation.storage")
@@ -245,16 +246,21 @@ class PostgresStore:
             with self._connect() as conn, conn.cursor() as cur:
                 cur.execute("""
                     SELECT station_id,station_source,station_type,station_lat,station_lon,obs_time_utc,
-                           model_u,model_v,obs_u,obs_v,local_solar_hour,lead_hours
+                           model_u,model_v,obs_u,obs_v,local_solar_hour,lead_hours,
+                           run_time_utc,valid_time_utc,fetched_at_utc,run_time_source
                     FROM forecast_observation_pairs
                     WHERE model_id=%s AND obs_time_utc >= %s AND obs_time_utc <= %s
                       AND station_lat BETWEEN %s AND %s AND station_lon BETWEEN %s AND %s
                       AND (run_time_source='source' OR (run_time_source='fetched_snapshot' AND fetched_at_utc <= obs_time_utc AND fetched_at_utc <= valid_time_utc))
-                    ORDER BY obs_time_utc DESC
+                      AND (NOT %s OR (run_time_source='source' AND run_time_utc <= fetched_at_utc
+                                      AND fetched_at_utc <= obs_time_utc AND fetched_at_utc <= valid_time_utc))
+                    ORDER BY obs_time_utc DESC, run_time_utc DESC
                     LIMIT %s
-                """, (model_id, now - timedelta(days=days), now, lat_min, lat_max, lon_min, lon_max, limit))
+                """, (model_id, now - timedelta(days=days), now, lat_min, lat_max, lon_min, lon_max,
+                      model_id in RIO_PUSH_MODEL_IDS, limit))
                 keys = ("station_id", "station_source", "station_type", "station_lat", "station_lon", "obs_time_utc",
-                        "model_u", "model_v", "obs_u", "obs_v", "local_solar_hour", "lead_hours")
+                        "model_u", "model_v", "obs_u", "obs_v", "local_solar_hour", "lead_hours",
+                        "run_time_utc", "valid_time_utc", "fetched_at_utc", "run_time_source")
                 return [dict(zip(keys, row)) for row in cur.fetchall()]
         except Exception:
             logger.exception("Could not load forecast-observation pairs")

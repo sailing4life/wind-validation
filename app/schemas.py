@@ -199,6 +199,7 @@ class ForecastHour(BaseModel):
     shortwave_wm2: float | None = None
     cape_jkg: float | None = None
     boundary_layer_height_m: float | None = None
+    blend_member: bool | None = None
     corrected_ws_ms: float | None = None
     corrected_wd_deg: float | None = None
     corrected_gust_ms: float | None = None

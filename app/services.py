@@ -47,6 +47,7 @@ _PUSH_ONLY_IDS = {"fuxicfd_palma"} | RIO_PUSH_MODEL_IDS
 _ALADIN_COOLDOWN_S = 600
 _aladin_down_until: float = 0.0
 _RIO_POINT_TOLERANCE_KM = 0.1
+_RIO_BLEND_EVIDENCE_DAYS = 2
 
 
 def _fetch_aladin_cz_at_coords(
@@ -158,6 +159,27 @@ def _fetch_aladin_cz_at_coords(
     return list(merged.values())
 
 
+def _received_before_valid_time(run, fetched, valid, deadline, source) -> bool:
+    return source == "source" and fetched is not None and run <= fetched <= min(valid, deadline)
+
+
+def _timely_rio_forecast(row: ForecastValue, deadline: datetime) -> bool:
+    return _received_before_valid_time(
+        row.run_time_utc, row.fetched_at_utc, row.valid_time_utc, deadline, row.run_time_source,
+    )
+
+
+def _rio_blend_hour(row: ForecastValue, deadline: datetime) -> bool:
+    # Keep the combined forecast on the common hourly grid used by the global models.
+    return row.valid_time_utc == row.valid_time_utc.replace(
+        minute=0, second=0, microsecond=0,
+    ) and _timely_rio_forecast(row, deadline)
+
+
+def _observation_hour(time: datetime) -> datetime:
+    return (time + timedelta(minutes=30)).replace(minute=0, second=0, microsecond=0)
+
+
 def nearest_forecast(cands: list[ForecastValue], slat: float, slon: float, not_after: datetime | None = None):
     if not_after is not None:
         cands = [row for row in cands if (
@@ -169,10 +191,7 @@ def nearest_forecast(cands: list[ForecastValue], slat: float, slon: float, not_a
         )]
         # An experimental run's initialization describes the model, while
         # ingest time is our evidence that the run was available operationally.
-        cands = [row for row in cands if row.model_id not in RIO_PUSH_MODEL_IDS or (
-            row.fetched_at_utc is not None and row.fetched_at_utc <= not_after
-            and row.fetched_at_utc <= row.valid_time_utc
-        )]
+        cands = [row for row in cands if row.model_id not in RIO_PUSH_MODEL_IDS or _timely_rio_forecast(row, not_after)]
     if is_rio_bay(slat, slon):
         cands = [row for row in cands if haversine_km(slat, slon, row.lat, row.lon) <= _RIO_POINT_TOLERANCE_KM]
     if not cands:
@@ -278,9 +297,9 @@ def build_pair_rows(observations, stations_by_id, fc_index) -> list[dict]:
     model_ids = {mid for (mid, _) in fc_index}
     for obs in observations:
         station = stations_by_id.get(obs.station_id)
-        if station is None:
+        if station is None or not obs.qc_passed:
             continue
-        rounded_time = (obs.time_utc + timedelta(minutes=30)).replace(minute=0, second=0, microsecond=0)
+        rounded_time = _observation_hour(obs.time_utc)
         obs_u, obs_v = speed_dir_to_uv(obs.ws_ms, obs.wd_deg)
         for model_id in model_ids:
             nearest = nearest_forecast(fc_index.get((model_id, rounded_time), []), station.lat, station.lon, not_after=obs.time_utc)
@@ -482,7 +501,7 @@ class ValidationService:
         nearest_buoy_km = min(buoy_distances) if buoy_distances else None
         # Providers and the collector can supply a wider batch. Enforce each
         # window before scoring, including subhour observations for live bias.
-        observations = [obs for obs in observations if window_start < obs.time_utc <= window_end]
+        observations = [obs for obs in observations if obs.qc_passed and window_start < obs.time_utc <= window_end]
         if self.store and archive_evidence:
             self.store.save_observations(observations)
 
@@ -600,7 +619,7 @@ class ValidationService:
                 if station is None:
                     continue
 
-                rounded_time = (obs.time_utc + timedelta(minutes=30)).replace(minute=0, second=0, microsecond=0)
+                rounded_time = _observation_hour(obs.time_utc)
                 # A forecast created after the observation is hindsight, not
                 # validation evidence. Never use it for ranking or calibration.
                 nearest = nearest_fc(model.model_id, station.lat, station.lon, rounded_time, not_after=obs.time_utc)
@@ -909,6 +928,73 @@ class ValidationService:
         self._forecast_context.set(key, context)
         return context
 
+    def _rio_blend_skill(
+        self, model_id: str, lat: float, lon: float, radius_km: float, now: datetime, recent: list[CalibrationSample],
+    ) -> tuple[int, float | None]:
+        """One independently timed verification per station and forecast hour."""
+        window_start = now - timedelta(days=_RIO_BLEND_EVIDENCE_DAYS)
+        scores: dict[tuple[str, datetime], float] = {}
+        archived = self.store.recent_forecast_observation_pairs(
+            model_id, now, lat, lon, radius_km, _RIO_BLEND_EVIDENCE_DAYS,
+        ) if self.store else []
+        for row in archived:
+            obs_time = row["obs_time_utc"]
+            if not window_start < obs_time <= now or haversine_km(
+                lat, lon, row["station_lat"], row["station_lon"],
+            ) > radius_km:
+                continue
+            valid = row["valid_time_utc"]
+            if model_id in RIO_PUSH_MODEL_IDS and not _received_before_valid_time(
+                row["run_time_utc"], row["fetched_at_utc"], valid, obs_time, row["run_time_source"],
+            ):
+                continue
+            error = math.hypot(row["model_u"] - row["obs_u"], row["model_v"] - row["obs_v"])
+            if math.isfinite(error):
+                # The archive is newest-first, including the source cycle for tied observations.
+                scores.setdefault((row["station_id"], valid), error)
+        for sample in sorted(recent, key=lambda row: row.time_utc):
+            if sample.station_id is None or not window_start < sample.time_utc <= now:
+                continue
+            error = math.hypot(sample.model_u - sample.obs_u, sample.model_v - sample.obs_v)
+            if math.isfinite(error):
+                scores[(sample.station_id, _observation_hour(sample.time_utc))] = error
+        count = len(scores)
+        if not count or count < self.settings.min_samples:
+            return count, None
+        return count, math.fsum(error * error for error in scores.values()) / count
+
+    def _rio_blend_weights(
+        self, baseline: dict[str, float], available: set[str], lat: float, lon: float, radius_km: float,
+        now: datetime, recent: dict[str, list[CalibrationSample]],
+    ) -> tuple[dict[str, float], dict]:
+        evidence = {}
+        eligible = {}
+        for model in self.repo.models:
+            mid = model.model_id
+            if mid not in RIO_PUSH_MODEL_IDS or model.status != "ACTIVE" or not in_bbox(lat, lon, model.coverage_bbox):
+                continue
+            count, mse = self._rio_blend_skill(mid, lat, lon, radius_km, now, recent.get(mid, []))
+            evidence[mid] = {"n_samples": count, "min_samples": self.settings.min_samples,
+                             "lookback_hours": 24 * _RIO_BLEND_EVIDENCE_DAYS, "eligible": mse is not None}
+            if mse is not None and mid in available:
+                eligible[mid] = 1 / max(mse, 0.3 ** 2)
+        if not eligible:
+            return baseline, evidence
+
+        # Compare added models and the existing members over the same archive window.
+        baseline_members = [mid for mid in baseline if mid in available]
+        baseline_skill = {}
+        for mid in baseline_members:
+            _, mse = self._rio_blend_skill(mid, lat, lon, radius_km, now, recent.get(mid, []))
+            if mse is not None:
+                baseline_skill[mid] = 1 / max(mse, 0.3 ** 2)
+        reference = baseline_skill or eligible
+        neutral_weight = sum(reference.values()) / len(reference)
+        raw = {mid: baseline_skill.get(mid, neutral_weight) for mid in baseline_members}
+        raw.update(eligible)
+        total = sum(raw.values())
+        return {mid: weight / total for mid, weight in raw.items()}, evidence
+
     def _imported_comparisons(self, lat: float, lon: float, now: datetime, end: datetime) -> list[dict]:
         if not self.store or not is_rio_bay(lat, lon):
             return []
@@ -1065,12 +1151,7 @@ class ValidationService:
             candidates, _ = select_candidate_models(lat=lat, lon=lon, catalog=catalog, coverage_availability={}, missing_threshold=1.0)
             operational = [model for model in candidates if not model.comparison_only]
             weights = {m.model_id: 1.0 / len(operational) for m in operational} if operational else {}
-        durable_buckets = {
-            mid: _bucket_by_solar_hour(self._durable_calibration_samples(mid, lat, lon, now))
-            for mid in weights
-        }
-        # model_id → valid_time → (forecast, calibration)
-        member_hours: dict[str, dict[datetime, tuple[ForecastValue, dict]]] = defaultdict(dict)
+        available_models = []
         for model in catalog:
             if model.status != "ACTIVE":
                 continue
@@ -1122,10 +1203,35 @@ class ValidationService:
                     logger.info("forecast_point: using %d archived hours for %s (live source unavailable)",
                                 len(fvs), model.model_id)
 
+            if fvs:
+                available_models.append((model, native_grib_id, fvs))
+
+        rio_evidence = {}
+        if rio_bay:
+            available_ids = {
+                model.model_id for model, _, fvs in available_models if model.model_id not in RIO_PUSH_MODEL_IDS
+                or any(_rio_blend_hour(fv, calibration_now) for fv in fvs)
+            }
+            weights, rio_evidence = self._rio_blend_weights(
+                weights, available_ids, lat, lon,
+                radius_km if radius_km is not None else self.settings.default_radius_km,
+                calibration_now, samples_by_model,
+            )
+        durable_buckets = {
+            mid: _bucket_by_solar_hour(self._durable_calibration_samples(mid, lat, lon, now))
+            for mid in weights
+        }
+        # model_id → valid_time → (forecast, calibration)
+        member_hours: dict[str, dict[datetime, tuple[ForecastValue, dict]]] = defaultdict(dict)
+        for model, native_grib_id, fvs in available_models:
             hours_list = []
+            mid = model.model_id
             for fv in sorted(fvs, key=lambda x: x.valid_time_utc):
                 row = self._raw_forecast_hour(fv)
-                if model.model_id in weights:
+                in_blend = mid in weights and (mid not in RIO_PUSH_MODEL_IDS or _rio_blend_hour(fv, calibration_now))
+                if mid in RIO_PUSH_MODEL_IDS:
+                    row["blend_member"] = in_blend
+                if in_blend:
                     cal = self._calibrate_member_hour(
                         fv, samples_by_model.get(model.model_id, []),
                         durable_buckets.get(model.model_id, {}), calibration_now, lon,
@@ -1153,7 +1259,9 @@ class ValidationService:
                 models_series.append({
                     "model_id": model.model_id,
                     "provider": getattr(model, "provider", None),
-                    "comparison_only": comparison_only,
+                    "comparison_only": getattr(model, "comparison_only", False) and mid not in member_hours,
+                    "retrospective": model.model_id in RIO_PUSH_MODEL_IDS
+                    and any(not _timely_rio_forecast(fv, calibration_now) for fv in fvs),
                     "run_time_utc": next(iter(run_times)) if len(run_times) == 1 else None,
                     "fetched_at_utc": min(fetched_times) if len(fetched_times) == len(fvs) else None,
                     "native_grib_id": native_grib_id,
@@ -1204,6 +1312,8 @@ class ValidationService:
             "evidence_end_utc": context.get("evidence_end_utc"),
             "drift": drift, "per_model": per_model,
         })
+        if rio_evidence:
+            calibration_summary["rio_blend_eligibility"] = rio_evidence
         # Keep the legacy scalar response consistent with the actual first
         # blend hour (model minus corrected), never with an analysis request.
         bias_ws_ms = 0.0
