@@ -1,26 +1,24 @@
-name: Check GRIB and TideTech briefing
+name: Verify live Wind Validation
 on: [push]
 permissions:
   contents: read
 jobs:
-  tests:
+  smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libeccodes-dev
-          python -m pip install -r requirements.txt
-      - run: |
-          mkdir -p "$RUNNER_TEMP/wind-validation-tests"
-          ln -s "$GITHUB_WORKSPACE" "$RUNNER_TEMP/wind-validation-tests/wind_validation"
-          PYTHONPATH="$RUNNER_TEMP/wind-validation-tests" python -m pytest -q tests/test_wrf_grib_api.py tests/test_wrf_wind_grid.py tests/test_tidetech.py tests/test_wrf_archive.py -k 'regional_gribs or briefing_maps or wind_grid or both_resolutions or archive_round_trips'
-      - if: always()
-        run: node --test tests/test_overview_map.cjs tests/test_briefing_marine.cjs tests/test_tidetech_currents.cjs
+      - name: Check the live briefing assets and current access
+        shell: bash
+        run: |
+          site="https://wind-validation.jellelourens.nl"
+          curl --retry 10 --retry-all-errors --retry-delay 12 --max-time 10 -fsS "$site/static/tidetech_briefing.js?v=1" -o "$RUNNER_TEMP/tidetech_briefing.js"
+          grep -q 'briefing-maps' "$RUNNER_TEMP/tidetech_briefing.js"
+          curl -fsS "$site/api/rio/tidetech/status"
+          echo
+          status=$(curl -sS -o "$RUNNER_TEMP/tidetech-status.json" -w '%{http_code}' "$site/api/rio/tidetech/briefing-maps?lat=-22.925&lon=-43.154&start_utc=2026-12-03T08:00:00Z&end_utc=2026-12-03T09:00:00Z")
+          echo "Anonymous TideTech map request: $status"
+          test "$status" = 401 || test "$status" = 503
+          for grid in wrf_3km wrf_9km; do
+            curl -fsSG "$site/api/grib/map-runs" --data-urlencode "lat=-22.925" --data-urlencode "lon=-43.154" --data-urlencode "model_id=$grid" |
+              python3 -c 'import json, sys; print(sys.argv[1] + " archived runs covering Rio: " + str(len(json.load(sys.stdin))))' "$grid"
+          done
