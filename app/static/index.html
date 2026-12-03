@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/static/overview_observations.css?v=2" />
   <link rel="stylesheet" href="/static/workspace.css?v=4" />
   <link rel="stylesheet" href="/static/briefing_workspace.css?v=3" />
-  <link rel="stylesheet" href="/static/tidetech_currents.css?v=1" />
+  <link rel="stylesheet" href="/static/tidetech_currents.css?v=2" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin=""/>
 </head>
 <body>
@@ -272,7 +272,7 @@
           </section>
           <div class="overview-map-grid">
             <section class="overview-map-panel" aria-labelledby="overviewMapHeading">
-              <div class="fc-section-heading"><h2 id="overviewMapHeading">Weather map</h2><span>Click the map to choose a forecast point</span></div>
+              <div class="fc-section-heading"><h2 id="overviewMapHeading">Weather map</h2><span id="overviewMapHint">Click the map to choose a forecast point</span></div>
               <div id="fcOverviewMapHost" class="overview-map-host"></div>
               <div class="map-time-toolbar" id="overviewForecastHours" hidden>
                 <label for="overviewForecastTime">Map time <output id="overviewMapTime"></output></label>
@@ -293,7 +293,7 @@
                   <summary>GRIB layers</summary>
                   <div class="overview-wrf-toolbar">
                     <label class="overview-wrf-toggle"><input id="overviewWrfToggle" type="checkbox" checked> Model layer</label>
-                    <label>Grid <select id="overviewWrfModel"><option value="wrf_rio">1 km</option><option value="wrf_333m">333 m</option></select></label>
+                    <label>Grid <select id="overviewWrfModel"><option value="wrf_rio">1 km</option><option value="wrf_333m">333 m</option><option value="wrf_3km">3 km</option><option value="wrf_9km">9 km</option></select></label>
                     <label id="overviewWrfRunLabel">Run <select id="overviewWrfRun"><option value="">Auto</option></select></label>
                     <label>Field <select id="overviewWrfField"><option value="wind">Wind · 10 m</option></select></label>
                     <label>Time <select id="overviewWrfTime" disabled><option value="">Follow map time</option></select></label>
@@ -728,12 +728,27 @@
               <div class="panel bf-section" id="bfCurrentPanel" style="display:none">
                 <h3 class="fc-chart-title" id="bfCurrentHeading">5 &middot; Ocean Current</h3>
                 <section id="bfTideTable" class="bf-tide-section" aria-label="Ilha Fiscal tide predictions" hidden></section>
+                <div id="bfTideTechControls" class="overview-wrf-toolbar" hidden>
+                  <label>Current source <select id="bfTideTechSource">
+                    <option value="navy">Brazilian Navy</option><option value="tidetech">TideTech</option>
+                  </select></label>
+                  <label id="bfTideTechMapOption" hidden>Current maps <select id="bfTideTechMapStep">
+                    <option value="">Off</option><option value="30">Every 30 min</option><option value="60">Every hour</option>
+                  </select></label>
+                </div>
+                <form id="bfTideTechUnlock" class="tidecurrents-unlock" method="post" hidden>
+                  <label for="bfTideTechCode">Wind Validation access code</label>
+                  <input id="bfTideTechCode" type="password" maxlength="160" required autocomplete="off">
+                  <button type="submit">Unlock TideTech</button>
+                </form>
                 <section aria-label="Ocean current forecast">
                   <p id="bfCurrentMeta" class="bf-water-context"></p>
                   <p id="bfCurrentStatus" class="bf-water-context" role="status" hidden></p>
                   <div id="bfCurrentChart" hidden></div>
                 </section>
                 <div id="bfCurrentLinks" class="rio-source-links"></div>
+                <p id="bfTideTechMapStatus" class="bf-water-context" role="status" hidden></p>
+                <div id="bfTideTechMaps" class="bf-windmaps-grid" hidden></div>
               </div>
             </div>
 
@@ -772,12 +787,13 @@
   <script src="/static/timezone.js?v=4"></script>
   <script src="/static/rio.js?v=2"></script>
   <script src="/static/overview_imagery.js?v=5"></script>
-  <script src="/static/app.js?v=55"></script>
-  <script src="/static/overview_map.js?v=10"></script>
-  <script src="/static/tidetech_currents.js?v=1"></script>
+  <script src="/static/app.js?v=56"></script>
+  <script src="/static/overview_map.js?v=11"></script>
+  <script src="/static/tidetech_currents.js?v=2"></script>
   <script src="/static/forecast.js?v=63"></script>
   <script src="/static/weather.js?v=32"></script>
-  <script src="/static/briefing.js?v=52"></script>
+  <script src="/static/briefing.js?v=53"></script>
+  <script src="/static/tidetech_briefing.js?v=1"></script>
   <script src="/static/forecast_workspace.js?v=12"></script>
   <script src="/static/navigation.js?v=4"></script>
 </body>

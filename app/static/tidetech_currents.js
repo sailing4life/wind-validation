@@ -28,16 +28,22 @@ globalThis.tidetechCurrents = (() => {
 
   function format(time) { return localTime.format(new Date(time)); }
 
-  async function get(name, params, signal) {
+  async function get(name, params, signal, accessCode = code) {
     const query = params ? `?${new URLSearchParams(params)}` : '';
     const response = await fetch(`${baseUrl}/${name}${query}`, {
-      cache: 'no-store', signal, headers: code ? {'X-TideTech-Viewer-Code': code} : {},
+      cache: 'no-store', signal, headers: accessCode ? {'X-TideTech-Viewer-Code': accessCode} : {},
     });
     if (!response.ok) {
       const payload = await response.json().catch(() => null);
       throw Object.assign(new Error(payload?.detail || 'TideTech is temporarily unavailable.'), {status: response.status});
     }
     return response.json();
+  }
+
+  async function unlock(accessCode) {
+    const incoming = await get('catalog', null, undefined, accessCode);
+    code = accessCode;
+    return incoming;
   }
 
   function clock(index) {
@@ -66,9 +72,13 @@ globalThis.tidetechCurrents = (() => {
       return el;
     }));
     map = L.map(elements.Map, {scrollWheelZoom: false}).setView(point, 12);
-    L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', {
-      maxZoom: 19,
-      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>',
+    addMapBasemap(map);
+    const relief = map.createPane('currentsRioRelief');
+    relief.style.zIndex = '250';
+    relief.style.pointerEvents = 'none';
+    L.imageOverlay('/static/rio-relief.webp', globalThis.overviewMap.rioReliefBounds, {
+      pane: 'currentsRioRelief', interactive: false, alt: '',
+      attribution: 'ESA WorldCover 2021 · Copernicus DEM GLO-30',
     }).addTo(map);
     pin = L.marker(point, {title: 'Current forecast point'}).addTo(map);
     updatePointLabel();
@@ -173,9 +183,9 @@ globalThis.tidetechCurrents = (() => {
     loadSeries();
   }
 
-  async function loadCatalog(keepTime = false) {
+  async function loadCatalog(keepTime = false, verified = null) {
     const oldTime = keepTime && catalog ? Date.parse(catalog.times_utc[selected]) : Date.now();
-    const incoming = await get('catalog');
+    const incoming = verified || await get('catalog');
     catalog = incoming;
     catalogLoadedAt = Date.now();
     elements.Unlock.hidden = true;
@@ -210,14 +220,13 @@ globalThis.tidetechCurrents = (() => {
   elements.Unlock?.addEventListener('submit', async event => {
     event.preventDefault();
     if (opening) return;
-    code = elements.Code.value;
+    const accessCode = elements.Code.value;
     elements.Code.value = '';
     opening = true;
     elements.Status.textContent = 'Connecting to TideTech…';
     try {
-      await loadCatalog();
+      await loadCatalog(false, await unlock(accessCode));
     } catch (error) {
-      code = '';
       elements.Status.textContent = error.message;
     } finally {
       opening = false;
@@ -226,5 +235,5 @@ globalThis.tidetechCurrents = (() => {
   elements.Time?.addEventListener('input', () => clock(Number(elements.Time.value)));
   elements.Time?.addEventListener('change', () => select(Number(elements.Time.value)));
   elements.Now?.addEventListener('click', () => select(closestIndex(Date.now())));
-  return {activate};
+  return {activate, unlock, request: get, isUnlocked: () => !!code};
 })();

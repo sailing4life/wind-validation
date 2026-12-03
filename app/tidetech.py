@@ -133,6 +133,20 @@ def _point_velocity(frame: dict | None, lat: float, lon: float) -> tuple[float |
     return round(speed, 2), bearing
 
 
+def _time_selection(
+    times: tuple[datetime, ...], start: datetime, end: datetime, step_minutes: int = 30, *,
+    inclusive_end: bool = True,
+) -> tuple[tuple[int, ...], tuple[datetime, ...]]:
+    indexes = tuple(
+        index for index, valid in enumerate(times)
+        if start <= valid and (valid <= end if inclusive_end else valid < end)
+        and valid.minute % step_minutes == 0
+    )
+    if not indexes:
+        raise HTTPException(404, "TideTech has no forecast for this time window.")
+    return indexes, tuple(times[index] for index in indexes)
+
+
 @lru_cache(maxsize=16)
 def _series(
     key: str, revision: str, lat: float, lon: float, indexes: tuple[int, ...], times: tuple[datetime, ...],
@@ -175,16 +189,41 @@ def frame(response: Response, key: _Key, time_utc: datetime) -> dict:
 
 
 @router.get("/series")
-def series(response: Response, key: _Key, lat: float, lon: float, start_utc: datetime) -> list[dict]:
+def series(
+    response: Response, key: _Key, lat: float, lon: float, start_utc: datetime, end_utc: datetime | None = None,
+) -> list[dict]:
     west, south, east, north = _BOUNDS
     if not (west <= lon <= east and south <= lat <= north):
         raise HTTPException(422, "Choose a point inside the Rio Currents map.")
     updated, catalog_times = _catalog(key, int(time() // 300))
     start = _instant(start_utc)
-    end = start + timedelta(hours=12)
-    indexes = tuple(index for index, valid in enumerate(catalog_times) if start <= valid < end)
-    if not indexes:
-        raise HTTPException(404, "TideTech has no forecast for this time window.")
-    times = tuple(catalog_times[index] for index in indexes)
+    end = _instant(end_utc) if end_utc else start + timedelta(hours=12)
+    if not timedelta(0) <= end - start <= timedelta(hours=120):
+        raise HTTPException(422, "Choose a forecast window within 120 hours.")
+    indexes, times = _time_selection(catalog_times, start, end, inclusive_end=end_utc is not None)
     response.headers["Cache-Control"] = "private, no-store"
     return _series(key, updated, round(lat, 4), round(lon, 4), indexes, times)
+
+
+@lru_cache(maxsize=3)
+def _briefing_maps(
+    key: str, revision: str, indexes: tuple[int, ...], times: tuple[datetime, ...], lat: float, lon: float,
+) -> list[dict]:
+    from .tidetech_maps import render_current_maps
+
+    frames = _read_frames(_data(key, indexes, _BOUNDS), times, _RACE_POINT)
+    return render_current_maps([frame for frame in frames if frame], (lat, lon))
+
+
+@router.get("/briefing-maps")
+def briefing_maps(
+    response: Response, key: _Key, start_utc: datetime, end_utc: datetime,
+    lat: float, lon: float, step_minutes: int = 60,
+) -> list[dict]:
+    start, end = _instant(start_utc), _instant(end_utc)
+    if step_minutes not in {30, 60} or not timedelta(0) <= end - start <= timedelta(hours=24):
+        raise HTTPException(422, "Choose 30- or 60-minute maps in a batch of up to 24 hours.")
+    updated, catalog_times = _catalog(key, int(time() // 300))
+    indexes, times = _time_selection(catalog_times, start, end, step_minutes)
+    response.headers["Cache-Control"] = "private, no-store"
+    return _briefing_maps(key, updated, indexes, times, round(lat, 4), round(lon, 4))

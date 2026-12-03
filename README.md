@@ -238,14 +238,19 @@ variables the selected file contains. Precipitation is displayed in mm/h,
 with the averaging interval shown when it comes from an accumulation. The
 map time slider includes available Mendanha scans from the past two hours
 when radar is enabled. Choose **Follow map time** to compare model rain
-with a nearby radar scan or **Latest scan** to view the live radar.
+with a nearby radar scan or **Latest scan** to view the live radar. Click an
+active GRIB layer to read the nearest original grid point at the displayed time.
+Use **Set forecast point here** in the popup to move the forecast pin.
 
 The **Currents** tab shows TideTech Rio Currents around the southern bay, with
 a map and a 12-hour speed and set table for the selected pin. Set
 `TIDETECH_API_KEY` to an Expedition key with access to `rio-currents` and
 `TIDETECH_VIEWER_CODE` to a separate, long random access code in Railway.
-Enter the access code in the Currents tab. The Expedition key stays on the
-server. Forecast times in this tab are shown in Rio local time.
+Enter the access code in Currents or in Briefing section 5 after selecting
+TideTech as the current source. Choose **Every 30 min** or **Every hour** to add
+current maps for the selected briefing window to the page and PDF. The
+Expedition key stays on the server. Currents uses Rio local time and the
+briefing maps follow the briefing time zone.
 
 In Briefing for Rio, **Report options → Upload WRF GRIB** archives the original
 WRF GRIB2 on the service volume. The file must contain earth-relative 10 m
@@ -254,6 +259,9 @@ from its spacing and returns `wrf_333m`. The 1 km ID is `wrf_rio`. Forecast
 and Analysis show the two resolutions separately at the pin and observation
 stations. Briefing uses the archived grid matching the selected WRF model.
 Both WRF traces retain their native valid times, including half-hour steps.
+Upload the original 3 km and 9 km GRIBs to use the wider grids in Overview.
+The server recognizes them by spacing and keeps them out of point comparisons.
+Use **Fit grid** to return to the full extent of the active domain.
 Ensemble mean and sample sigma are calculated on full UTC hours with at least
 two operational models.
 

@@ -46,7 +46,7 @@ def test_grid_selects_newest_covering_run_and_respects_exact_id(tmp_path, monkey
     assert result["time_utc"] == "2026-11-30T12:00:00Z"
     outside = client.get("/api/wrf/wind-grid", params={**params, "time_utc": "2026-11-30T09:00:00Z"})
     assert outside.status_code == 404
-    invalid = client.get("/api/wrf/wind-grid", params={**params, "model_id": "wrf_3km"})
+    invalid = client.get("/api/wrf/wind-grid", params={**params, "model_id": "wrf_27km"})
     assert invalid.status_code == 422
 
 

@@ -126,3 +126,47 @@ def test_push_grib_projects_native_times_to_database_after_write_retry(tmp_path,
         assert row.run_time_source == "source"
         assert row.run_time_utc == datetime.fromisoformat(original["run_time_utc"])
         assert row.fetched_at_utc == datetime.fromisoformat(original["fetched_at_utc"])
+
+
+def test_regional_gribs_are_map_only_and_return_native_click_values(tmp_path, monkeypatch):
+    monkeypatch.setattr(main.SETTINGS, "ingest_token", "test-ingest-token")
+    monkeypatch.setattr(main, "WRF_GRIB_DIR", tmp_path)
+    store = Mock(enabled=True)
+    monkeypatch.setattr(main, "store", store)
+    client = TestClient(main.app)
+    headers = {"X-Ingest-Token": "test-ingest-token"}
+
+    for spacing, model in ((0.03, "wrf_3km"), (0.09, "wrf_9km")):
+        grid = {
+            "latitudeOfFirstGridPointInDegrees": -22.9,
+            "latitudeOfLastGridPointInDegrees": -22.9 - spacing,
+            "longitudeOfFirstGridPointInDegrees": 316.8,
+            "longitudeOfLastGridPointInDegrees": 316.8 + 2 * spacing,
+            "iDirectionIncrementInDegrees": spacing,
+            "jDirectionIncrementInDegrees": spacing,
+        }
+        upload = client.post("/api/forecasts/push-grib", headers=headers,
+                             files={"file": ("unlabelled.grib2", grib_run(grid=grid, leads=(0, 180)))})
+        assert upload.status_code == 200, upload.text
+        run = upload.json()
+        assert run["model_id"] == model
+        coords = {"lat": -22.9 - 0.1 * spacing, "lon": -43.2 + 0.8 * spacing}
+        wind = client.get("/api/wrf/wind-grid", params={
+            **coords, "model_id": model, "time_utc": "2026-11-30T07:15:00Z",
+        })
+        assert wind.status_code == 200, wind.text
+        assert wind.json()["time_utc"] == "2026-11-30T06:00:00Z"
+        params = {
+            **coords, "source": f"wrf_grib_{run['run_id']}", "layer": "wind",
+            "time_utc": wind.json()["time_utc"], "point_only": True,
+        }
+        sample = client.get("/api/grib/map-grid", params=params)
+        assert sample.status_code == 200, sample.text
+        assert sample.json()["u"] == [-3]
+        assert sample.json()["v"] == [4]
+        assert sample.json()["latitudes"] == [-22.9]
+        assert len(sample.json()["longitudes"]) == 1
+        assert client.get("/api/grib/map-grid", params={**params, "lat": -25}).status_code == 404
+
+    store.save_forecasts.assert_not_called()
+    store.list_locations.assert_not_called()

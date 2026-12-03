@@ -20,7 +20,9 @@ from fastapi import BackgroundTasks, Body, FastAPI, File, Header, HTTPException,
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from .catalog import NATIVE_WRF_MODEL_IDS, RETIRED_WRF_3KM_ID, RIO_PUSH_MODEL_IDS, WRF_1KM_ID, catalog_as_dict
+from .catalog import (
+    NATIVE_WRF_MODEL_IDS, RETIRED_WRF_3KM_ID, RIO_PUSH_MODEL_IDS, WRF_1KM_ID, WRF_MAP_MODEL_IDS, catalog_as_dict,
+)
 from .config import SETTINGS
 from .domain import ForecastValue
 from .forecast_broker import ForecastBroker
@@ -246,7 +248,7 @@ def push_wrf_grib(
     except OSError as exc:
         logger.exception("Could not store the native WRF GRIB")
         raise HTTPException(status_code=503, detail="The WRF file archive is unavailable") from exc
-    if store.enabled:
+    if store.enabled and archive["model_id"] in NATIVE_WRF_MODEL_IDS:
         try:
             _archive_wrf_points(archive, _wrf_archive_coords())
         except Exception as exc:
@@ -288,8 +290,8 @@ def _backfill_wrf_points() -> None:
         from .wrf_archive import list_wrf_gribs
 
         cutoff = datetime.now(UTC) - timedelta(hours=DEFAULT_ANALYSIS_HISTORY_HOURS)
-        archives = [run for run in list_wrf_gribs(WRF_GRIB_DIR)
-                    if datetime.fromisoformat(run["last_valid_time_utc"]) >= cutoff]
+        archives = [run for run in list_wrf_gribs(WRF_GRIB_DIR) if run["model_id"] in NATIVE_WRF_MODEL_IDS
+                    and datetime.fromisoformat(run["last_valid_time_utc"]) >= cutoff]
         if not archives:
             return
         coords = _wrf_archive_coords()
@@ -322,7 +324,7 @@ def read_wrf_wind_grid(
     time_utc: datetime | None = Query(None),
     run_id: str | None = Query(None, pattern=r"^[a-f0-9]{64}$"),
 ) -> dict:
-    if model_id not in NATIVE_WRF_MODEL_IDS:
+    if model_id not in WRF_MAP_MODEL_IDS:
         raise HTTPException(status_code=422, detail="Choose a native WRF model.")
     from eccodes import CodesInternalError
 
@@ -560,18 +562,25 @@ def grib_map_grid(
     lat: float = Query(..., ge=-90, le=90),
     lon: float = Query(..., ge=-180, le=180),
     time_utc: datetime | None = None,
+    point_only: bool = False,
 ) -> dict:
     from eccodes import CodesInternalError
 
     from .grib_map import LAYERS, map_frame
+    from .wrf_archive import wrf_grib_metadata
+    from .wrf_wind_grid import wrf_map_time_tolerance
 
     if layer not in LAYERS:
         raise HTTPException(status_code=422, detail="Choose a supported GRIB layer.")
     path = _grib_map_path(source)
+    run = wrf_grib_metadata(WRF_GRIB_DIR, source.removeprefix("wrf_grib_")) if source.startswith("wrf_grib_") else None
     if time_utc is not None and time_utc.tzinfo is None:
         time_utc = time_utc.replace(tzinfo=UTC)
     try:
-        result = map_frame(path, layer, lat, lon, time_utc)
+        result = map_frame(
+            path, layer, lat, lon, time_utc, point_only=point_only, full_grid=run is not None,
+            tolerance=wrf_map_time_tolerance(run["model_id"] if run else ""),
+        )
     except (OSError, ValueError, CodesInternalError) as exc:
         raise HTTPException(status_code=422, detail="This GRIB layer could not be decoded.") from exc
     if result is None:

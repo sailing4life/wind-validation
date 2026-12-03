@@ -10,6 +10,7 @@ from pathlib import Path
 import eccodes
 import numpy as np
 
+from .catalog import WRF_MAP_ONLY_IDS
 from .geo import in_bbox
 from .wrf_archive import _WIND, _messages, _time, list_wrf_gribs, wrf_grib_metadata, wrf_grib_path
 
@@ -20,12 +21,18 @@ _MAX_AXIS_POINTS = 128
 _MAX_VALID_TIMES = 256
 
 
+def wrf_map_time_tolerance(model_id: str) -> timedelta:
+    return timedelta(minutes=90) if model_id in WRF_MAP_ONLY_IDS else _TIME_TOLERANCE
+
+
 def _sample_axis(length: int) -> np.ndarray:
     stride = max(1, (length - 2) // (_MAX_AXIS_POINTS - 1) + 1)
     return np.append(np.arange(0, length - 1, stride), length - 1)
 
 
-def _sample_indexes(message, near: tuple[float, float] | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def _sample_indexes(
+    message, near: tuple[float, float] | None = None, point_only: bool = False,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     # Map ecCodes scan order to ascending coordinate axes using the decoded
     # coordinates. This works for both row/column and reverse scanning modes.
     cell_lats = np.round(eccodes.codes_get_array(message, "latitudes"), 9)
@@ -38,7 +45,12 @@ def _sample_indexes(message, near: tuple[float, float] | None = None) -> tuple[n
     native_indexes[lat_index, lon_index] = np.arange(len(cell_lats))
     if np.any(native_indexes < 0):
         raise ValueError("The archived WRF run has incomplete coordinates.")
+
     def sample(axis: np.ndarray, center: float | None) -> np.ndarray:
+        if point_only:
+            if center is None or not axis[0] <= center <= axis[-1]:
+                return np.array([], dtype=int)
+            return np.array([np.abs(axis - center).argmin()])
         if center is None or axis[-1] - axis[0] <= 10:
             return _sample_axis(len(axis))
         left = max(0, min(len(axis) - 2, np.searchsorted(axis, center - 3) - 1))
@@ -90,7 +102,7 @@ def wrf_wind_grid(
             continue
         right = min(bisect_left(valid, target), len(valid) - 1)
         i = min((max(0, right - 1), right), key=lambda index: abs(valid[index] - target))
-        if abs(valid[i] - target) > _TIME_TOLERANCE:
+        if abs(valid[i] - target) > wrf_map_time_tolerance(model_id):
             continue
         path = wrf_grib_path(root, run["run_id"])
         if path is None:

@@ -19,7 +19,8 @@ globalThis.overviewMap = (() => {
   const wrfFit = document.getElementById('overviewWrfFit');
   const wrfStatus = document.getElementById('overviewWrfStatus');
   const wrfLegend = document.getElementById('overviewWrfLegend');
-  const wrfNames = {wrf_rio: 'WRF 1 km', wrf_333m: 'WRF 333 m'};
+  const mapHint = document.getElementById('overviewMapHint');
+  const wrfNames = {wrf_rio: 'WRF 1 km', wrf_333m: 'WRF 333 m', wrf_3km: 'WRF 3 km', wrf_9km: 'WRF 9 km'};
   const wrfColours = [[220, 239, 233], [117, 196, 210], [85, 184, 129], [241, 163, 68], [200, 95, 94]];
   const cloudColours = [[211, 228, 238], [177, 196, 219], [135, 155, 194], [95, 110, 166], [60, 67, 117]];
   const tempColours = [[65, 98, 176], [106, 192, 220], [236, 234, 162], [238, 158, 66], [176, 51, 61]];
@@ -58,6 +59,9 @@ globalThis.overviewMap = (() => {
   let rioReliefFailed = false;
   let wrfDisplayed = null;
   let wrfRequest = null;
+  let gribPointPopup = null;
+  let gribPointRequest = null;
+  let fitNextGrid = false;
   let wrfModelChosen = false;
   let wrfTimeChoice = '';
   let wrfTimes = [];
@@ -347,17 +351,85 @@ globalThis.overviewMap = (() => {
       Math.abs(value - coordinate) < Math.abs(axis[i] - coordinate) ? j : i
     ), 0);
     const index = nearest(grid.latitudes, lat) * grid.longitudes.length + nearest(grid.longitudes, lon);
+    const reading = gribReading(grid, index);
+    return reading ? ' · Pin ' + reading : ' · No data at pin';
+  }
+
+  function gribReading(grid, index) {
     if (grid.values) {
       const value = grid.values[index];
-      return Number.isFinite(value) ? ` · Pin ${value.toFixed(1)} ${gribFields[grid.layer][1]}` : ' · No data at pin';
+      return Number.isFinite(value) ? value.toFixed(1) + ' ' + gribFields[grid.layer][1] : null;
     }
-    const u = grid.u10[index], v = grid.v10[index];
-    if (!Number.isFinite(u) || !Number.isFinite(v)) return ' · No data at pin';
+    const u = (grid.u || grid.u10)?.[index], v = (grid.v || grid.v10)?.[index];
+    if (!Number.isFinite(u) || !Number.isFinite(v)) return null;
     const speed = Math.hypot(u, v) * knotsPerMetrePerSecond;
     const bearing = Math.atan2(u, v) * 180 / Math.PI;
     const direction = speed < 0.05 ? '' : grid.layer === 'current'
-      ? ` toward ${degrees(bearing)}°` : ` from ${degrees(bearing + 180)}°`;
-    return ` · Pin ${speed.toFixed(2)} kt${direction}`;
+      ? ' toward ' + degrees(bearing) + '°' : ' from ' + degrees(bearing + 180) + '°';
+    return speed.toFixed(2) + ' kt' + direction;
+  }
+
+  async function renderGribPoint() {
+    if (!gribPointPopup) return;
+    gribPointRequest?.abort();
+    gribPointRequest = null;
+    const {lat, lng} = gribPointPopup.getLatLng();
+    const grid = wrfDisplayed?.grid;
+    const field = grid?.layer || 'wind';
+    const body = popup('GRIB at clicked point', lat.toFixed(4) + '°, ' + lng.toFixed(4) + '°');
+    const reading = cardText('p', '', grid ? 'Reading the native GRIB…' : 'No GRIB grid at the selected time.');
+    body.append(reading);
+    if (grid) {
+      const name = wrfNames[grid.model_id] || gribUploads.get(grid.model_id) || 'GRIB';
+      appendLine(body, [name, gribFields[field][0], appTime.format(grid.time_utc)].join(' · '), 'small');
+    }
+    const usePoint = cardText('button', 'overview-map-history', 'Set forecast point here');
+    usePoint.type = 'button';
+    usePoint.addEventListener('click', () => selectForecastMapPoint({lat, lng}));
+    body.append(usePoint);
+    gribPointPopup.setContent(body);
+    if (!grid) return;
+    const source = grid.run_id ? 'wrf_grib_' + grid.run_id : grid.source;
+    if (!source) {
+      reading.textContent = 'This GRIB source is unavailable.';
+      return;
+    }
+    const request = new AbortController();
+    gribPointRequest = request;
+    try {
+      const params = new URLSearchParams({lat, lon: lng, source, layer: field, time_utc: grid.time_utc, point_only: true});
+      const response = await fetch('/api/grib/map-grid?' + params, {signal: request.signal});
+      if (gribPointRequest !== request) return;
+      if (response.status === 404) {
+        reading.textContent = 'Outside the GRIB grid or no value at this time.';
+        return;
+      }
+      if (!response.ok) throw new Error('GRIB sample unavailable.');
+      const point = await response.json();
+      if (gribPointRequest !== request) return;
+      reading.textContent = gribReading(point, 0) || 'No data at the nearest grid point.';
+      if (point.latitudes?.length && point.longitudes?.length) {
+        const detail = 'Grid point · ' + point.latitudes[0].toFixed(4) + '°, ' + point.longitudes[0].toFixed(4) + '°';
+        body.insertBefore(cardText('small', '', detail), usePoint);
+      }
+    } catch (error) {
+      if (gribPointRequest === request) reading.textContent = 'The GRIB value is temporarily unavailable.';
+    }
+  }
+
+  function inspectGribPoint(latlng) {
+    if (!wrfActive()) return false;
+    if (!gribPointPopup) {
+      gribPointPopup = L.popup({maxWidth: 280}).on('remove', () => {
+        gribPointRequest?.abort();
+        gribPointRequest = null;
+        gribPointPopup = null;
+      });
+    }
+    gribPointPopup.setLatLng(latlng);
+    renderGribPoint();
+    gribPointPopup.openOn(map);
+    return true;
   }
 
   function clearWrfGrid() {
@@ -371,6 +443,7 @@ globalThis.overviewMap = (() => {
       wrfStatus.textContent = '';
       wrfStatus.title = '';
     }
+    renderGribPoint();
   }
 
   function showWrfGrid(key, grid) {
@@ -380,6 +453,11 @@ globalThis.overviewMap = (() => {
     showWrfStatus(grid);
     wrfDisplayed = {key, grid, layer};
     map.addLayer(layer);
+    if (fitNextGrid) {
+      fitNextGrid = false;
+      map.fitBounds(wrfBounds(grid), {padding: [16, 16], maxZoom: 13});
+    }
+    renderGribPoint();
     if (wrfLegend) {
       wrfLegend.hidden = false;
       const [label, unit, ticks, colours] = gribFields[grid.layer || 'wind'];
@@ -466,8 +544,11 @@ globalThis.overviewMap = (() => {
     const pos = pointCoordinates(currentLocation);
     const rio = pos && appTime.isRio(currentLocation);
     wrfControls.hidden = !pos;
+    if (mapHint) mapHint.textContent = wrfActive()
+      ? 'Click the map to inspect the GRIB' : 'Click the map to choose a forecast point';
     if (wrfToggle) wrfToggle.disabled = !rio && !gribUploads.has(wrfModel?.value);
     if (!wrfActive()) {
+      gribPointPopup?.remove();
       clearWrfGrid();
       if (wrfTime) wrfTime.disabled = true;
       publishTimeline();
@@ -562,6 +643,7 @@ globalThis.overviewMap = (() => {
       if (wrfRequest !== request) return;
       if (diagnostic) {
         grid.model_id = model;
+        grid.source = source;
         grid.valid_times_utc = catalogTimes;
         if (grid.u) {
           grid.u10 = grid.u;
@@ -584,6 +666,7 @@ globalThis.overviewMap = (() => {
   });
   wrfModel?.addEventListener('change', () => {
     wrfModelChosen = true;
+    fitNextGrid = true;
     gribRuns = [];
     gribRunsKey = '';
     runRequest = null;
@@ -1012,6 +1095,8 @@ globalThis.overviewMap = (() => {
     currentLocation = location;
     const samePoint = (previous?.lat === location?.lat && previous?.lon === location?.lon && !!previous === !!location);
     if (!samePoint) {
+      gribPointPopup?.remove();
+      fitNextGrid = false;
       coastal = null;
       validation = null;
       forecast = null;
@@ -1090,7 +1175,8 @@ globalThis.overviewMap = (() => {
   });
   return {
     sync, setLocation, renderForecast, renderCoastal, renderValidation, focusStation, setForecastHour,
-    setForecastReference, setRadar, radarEchoState, renderCards, timeline,
+    setForecastReference, setRadar, radarEchoState, renderCards, timeline, inspectGribPoint,
+    rioReliefBounds,
     currentGridLayer: (grid, target) => drawWrfGrid({...grid, u10: grid.u, v10: grid.v}, target),
     currentGridBounds: wrfBounds,
     currentScale: gribFields.current,

@@ -16,7 +16,7 @@ from typing import BinaryIO, Iterable
 import eccodes
 import numpy as np
 
-from .catalog import WRF_1KM_ID, WRF_333M_ID
+from .catalog import NATIVE_WRF_MODEL_IDS, WRF_1KM_ID, WRF_3KM_ID, WRF_9KM_ID, WRF_333M_ID
 from .domain import ForecastValue
 from .geo import haversine_km, in_bbox
 
@@ -130,7 +130,10 @@ def _model_id_for_grid(shape: list[int], bbox: dict[str, float]) -> str:
     dx = haversine_km(lat, lon, lat, lon + di)
     dy = haversine_km(lat, lon, lat + dj, lon)
     # Allow for conversion from the WRF nest to a regular lat/lon export.
-    return WRF_333M_ID if 0.28 <= dx <= 0.39 and 0.28 <= dy <= 0.39 else WRF_1KM_ID
+    for lower, upper, model in ((0.28, 0.39, WRF_333M_ID), (2, 4, WRF_3KM_ID), (6, 12, WRF_9KM_ID)):
+        if lower <= dx <= upper and lower <= dy <= upper:
+            return model
+    return WRF_1KM_ID
 
 
 def _inspect(path: Path) -> dict:
@@ -191,8 +194,8 @@ def wrf_grib_metadata(root: Path, run_id: str) -> dict | None:
         meta = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
         if (meta["run_id"] == run_id and meta["size_bytes"] == (directory / _GRIB_FILENAME).stat().st_size
                 and "run_time_utc" in meta):
-            if "model_id" not in meta:
-                # Legacy manifests already contain the validated grid geometry.
+            if meta.get("model_id") in {None, WRF_1KM_ID}:
+                # Older manifests classified regional grids as WRF 1 km.
                 meta["model_id"] = _model_id_for_grid(meta["grid_shape"], meta["coverage_bbox"])
             return meta
     except (OSError, ValueError, KeyError, TypeError, ZeroDivisionError):
@@ -269,6 +272,8 @@ def sample_wrf_gribs(
     coords = tuple(coords)
     rows = []
     for run in list_wrf_gribs(root):
+        if run["model_id"] not in NATIVE_WRF_MODEL_IDS:
+            continue
         try:
             path = Path(root) / run["run_id"] / _GRIB_FILENAME
             rows.extend(_sample(path, run, coords, start, end))

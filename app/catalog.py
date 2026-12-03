@@ -9,8 +9,11 @@ from .geo import RIO_BAY_BBOX, detect_country, in_bbox
 
 WRF_1KM_ID = "wrf_rio"
 WRF_333M_ID = "wrf_333m"
-RETIRED_WRF_3KM_ID = "wrf_3km"
+WRF_3KM_ID = RETIRED_WRF_3KM_ID = "wrf_3km"
+WRF_9KM_ID = "wrf_9km"
 NATIVE_WRF_MODEL_IDS = frozenset({WRF_1KM_ID, WRF_333M_ID})
+WRF_MAP_ONLY_IDS = frozenset({WRF_3KM_ID, WRF_9KM_ID})
+WRF_MAP_MODEL_IDS = NATIVE_WRF_MODEL_IDS | WRF_MAP_ONLY_IDS
 RIO_COMPARISON_IMPORTS = frozenset({"fuxicfd_rio"})
 RIO_PUSH_MODEL_IDS = RIO_COMPARISON_IMPORTS | NATIVE_WRF_MODEL_IDS
 

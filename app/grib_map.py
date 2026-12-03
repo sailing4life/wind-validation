@@ -156,14 +156,17 @@ def map_catalog(path: Path, *, tidetech: bool = False) -> dict:
 
 
 @lru_cache(maxsize=16)
-def _read(path: Path, offset: int, lat: float, lon: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def _read(
+    path: Path, offset: int, lat: float, lon: float, point_only: bool = False, full_grid: bool = False,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     with path.open("rb") as source:
         source.seek(offset)
         message = ec.codes_grib_new_from_file(source)
         if message is None:
             raise ValueError("GRIB message is unavailable.")
         try:
-            lats, lons, indexes = _sample_indexes(message, near=(lat, lon))
+            near = None if full_grid and not point_only else (lat, lon)
+            lats, lons, indexes = _sample_indexes(message, near=near, point_only=point_only)
             values = np.asarray(ec.codes_get_values(message))[indexes.ravel()]
             if ec.codes_get_long(message, "bitmapPresent"):
                 values[values == ec.codes_get_double(message, "missingValue")] = np.nan
@@ -180,26 +183,32 @@ def _encode(values: np.ndarray) -> list:
     return [float(v) if np.isfinite(v) else None for v in np.round(values, 3)]
 
 
-def map_frame(path: Path, layer: str, lat: float, lon: float, target: datetime | None, *, tidetech: bool = False) -> dict | None:
+def map_frame(
+    path: Path, layer: str, lat: float, lon: float, target: datetime | None, *,
+    tidetech: bool = False, point_only: bool = False, full_grid: bool = False,
+    tolerance: timedelta = timedelta(minutes=30),
+) -> dict | None:
     run, records = _inventory(path, tidetech)
     times = _layer_times(records, layer)
     if not times:
         return None
     valid = min(times, key=lambda time: abs(time - target)) if target else times[0]
-    if target and abs(valid - target) > timedelta(minutes=30):
+    if target and abs(valid - target) > tolerance:
         return None
 
     fields = LAYERS[layer]
     field = records[valid][fields[0]]
-    lats, lons, values = grid = _read(path, field.offset, lat, lon)
-    if not (lats[0] <= lat <= lats[-1] and lons[0] <= lon <= lons[-1]):
+    lats, lons, values = grid = _read(path, field.offset, lat, lon, point_only, full_grid)
+    if not len(lats) or not len(lons):
+        return None
+    if not point_only and not (lats[0] <= lat <= lats[-1] and lons[0] <= lon <= lons[-1]):
         return None
     result = {
         "layer": layer, "time_utc": _iso(valid), "run_time_utc": _iso(run),
         "latitudes": lats.tolist(), "longitudes": lons.tolist(),
     }
     if len(fields) == 2:
-        other = _read(path, records[valid][fields[1]].offset, lat, lon)
+        other = _read(path, records[valid][fields[1]].offset, lat, lon, point_only, full_grid)
         if not _same_grid(grid, other):
             raise ValueError("Wind component grids are misaligned.")
         north = other[2]
@@ -218,7 +227,7 @@ def map_frame(path: Path, layer: str, lat: float, lon: float, target: datetime |
             earlier = _rain_start(records, field)
             start = field.start
             if earlier is not None:
-                baseline = _read(path, earlier.offset, lat, lon)
+                baseline = _read(path, earlier.offset, lat, lon, point_only, full_grid)
                 if _same_grid(grid, baseline):
                     values = values - baseline[2]
                     start = earlier.valid

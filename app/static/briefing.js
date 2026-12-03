@@ -482,6 +482,9 @@ async function bfFetchAndRenderCurrent() {
   const query = bfCurrentQuery();
   const rio = bfRegionIsRio();
   if (!panel) return;
+  const tideTech = globalThis.briefingTideTech;
+  tideTech?.configure(rio && !!query);
+  const useTideTech = rio && tideTech?.selected();
   if (!query || (!rio && !document.getElementById('bfIncludeCurrent')?.checked)) {
     panel.style.display = 'none';
     return;
@@ -498,8 +501,14 @@ async function bfFetchAndRenderCurrent() {
   }
 
   try {
-    const payload = await bfGetCurrentData(query);
-    if (payload && panel.style.display !== 'none') await _bfRenderCurrentChart(payload);
+    const currentJob = useTideTech ? tideTech.current(query) : Promise.resolve(null);
+    const [publicData, current] = await Promise.all([bfGetCurrentData(query).catch(() => null), currentJob]);
+    if (query !== bfCurrentQuery() || useTideTech !== (rio && tideTech?.selected())) return;
+    if (panel.style.display !== 'none') {
+      const payload = publicData || {region: rio ? 'rio' : null,
+        current: {message: 'Current forecast could not be loaded.'}};
+      await _bfRenderCurrentChart(current ? {...payload, current} : payload);
+    }
   } catch (_) {
     if (query !== bfCurrentQuery()) return;
     await _bfRenderCurrentChart({region: rio ? 'rio' : null, current: {message: 'Current forecast could not be loaded.'}});
@@ -525,7 +534,8 @@ function bfTideWindowEvents(payload) {
 function bfRioCurrentLinks(payload) {
   return [
     ['Ilha Fiscal tide source', payload.tide_source_url || 'https://www.marinha.mil.br/chm/tabuas-de-mare-6'],
-    ['Guanabara Bay current forecast', payload.current?.source_url || 'https://pam.marinha.mil.br/bg.html'],
+    [payload.current?.source === 'TideTech · Rio Currents' ? 'TideTech current forecast' : 'Guanabara Bay current forecast',
+      payload.current?.source_url || 'https://pam.marinha.mil.br/bg.html'],
   ];
 }
 
@@ -1696,10 +1706,11 @@ async function bfExportPrint(crew) {
   }
 
   let currentImg = '';
-  if (document.getElementById('bfIncludeCurrent')?.checked) {
+  if (document.getElementById('bfIncludeCurrent')?.checked || globalThis.briefingTideTech?.selected()) {
     await bfFetchAndRenderCurrent();
     currentImg = await bfChartAsImg('bfCurrentChart', 288);
   }
+  const currentMaps = await globalThis.briefingTideTech?.mapsForBriefing() || [];
 
   // Full-only assets
   let gradientImg = '', skyImg = '', wavesImg = '';
@@ -1858,6 +1869,16 @@ td[style*="background"]{background-clip:padding-box}
   ${epsTwdImg ? `<div class="section"><div class="label">${crew ? 'ICON-EPS TWD Spread' : '3 · ICON-EPS TWD Spread'}</div><img src="${epsTwdImg}" alt="ICON-EPS TWD" /></div>` : ''}
   ${skyImg ? `<div class="section"><div class="label">4 · Local Effects — Cloud / CAPE</div><img src="${skyImg}" alt="Cloud and CAPE" /></div>` : ''}
   ${currentImg ? `<div class="section"><div class="label">${crew ? 'Ocean current' : '5 · Ocean current'}</div><img src="${currentImg}" alt="Ocean current speed and direction" /><p class="water-context">${bfEscapeHtml(currentSource)}</p></div>` : ''}
+  ${currentMaps.length ? `
+    <div class="section">
+      <div class="label">5 · TideTech current maps</div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+        ${currentMaps.map(frame => `<figure style="margin:0;break-inside:avoid">
+          <img src="data:image/jpeg;base64,${frame.jpeg_b64}" alt="TideTech surface current map">
+          <figcaption class="water-context">${bfEscapeHtml(bfFmt(frame.time_utc) + ' · ' + appTime.label())}</figcaption>
+        </figure>`).join('')}
+      </div>
+    </div>` : ''}
   ${wavesImg ? `<div class="section"><div class="label">5 · Waves</div><img src="${wavesImg}" alt="Waves" /></div>` : ''}
   ${scenariosTxt ? `
   <div class="section">

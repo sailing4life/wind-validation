@@ -63,3 +63,6 @@
 @media (max-width: 720px) {
   .tidecurrents-content:not([hidden]) { grid-template-columns: minmax(0, 1fr); }
 }
+
+#bfTideTechControls[hidden], #bfTideTechMapOption[hidden], #bfTideTechMaps[hidden] { display: none; }
+#bfTideTechUnlock { margin-bottom: 8px; }

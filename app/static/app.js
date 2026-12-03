@@ -32,20 +32,26 @@ const analysisHistoryPreset = document.getElementById('analysisHistoryPreset');
 
 // ── map ──────────────────────────────────────────────────────────────────────
 const map = L.map("map").setView([50.5, 7.0], 5);
-L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-  maxZoom: 18,
-  attribution: "&copy; OpenStreetMap contributors",
-}).addTo(map);
+function addMapBasemap(target) {
+  return L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 18,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+  }).addTo(target);
+}
+addMapBasemap(map);
 
 const stationLayer = L.layerGroup().addTo(map);
 const obsLayer     = L.layerGroup().addTo(map);
 
-map.on("click", (e) => {
-  const { lat, lng } = e.latlng;
+function selectForecastMapPoint({lat, lng}) {
   latInput.value = lat.toFixed(4);
   lonInput.value = lng.toFixed(4);
   document.getElementById('savedLocation').value = '';
   locationSelectionChanged(null);
+}
+
+map.on("click", (e) => {
+  if (!globalThis.overviewMap?.inspectGribPoint?.(e.latlng)) selectForecastMapPoint(e.latlng);
 });
 
 const savedLocations = new Map();

@@ -29,7 +29,8 @@ test('Currents unlocks privately and keeps map and forecast table on one timelin
   const times = ['2026-12-03T00:00:00+00:00', '2026-12-03T00:30:00+00:00'];
   const layerTimes = [];
   const requests = [];
-  const map = {setView: () => map, on() {}, fitBounds() {}, invalidateSize() {}, removeLayer() {}};
+  const map = {setView: () => map, on() {}, fitBounds() {}, invalidateSize() {}, removeLayer() {},
+    createPane: () => ({style: {}})};
   const pin = {addTo: () => pin, bindTooltip() {}};
   const context = vm.createContext({
     AbortController, URLSearchParams, Intl,
@@ -43,7 +44,8 @@ test('Currents unlocks privately and keeps map and forecast table on one timelin
         : {time_utc: new URL(url, 'https://test.invalid').searchParams.get('time_utc')};
       return {ok: true, json: async () => data};
     },
-    L: {map: () => map, tileLayer: () => ({addTo() {}}), marker: () => pin, latLngBounds: () => []},
+    addMapBasemap() {},
+    L: {map: () => map, imageOverlay: () => ({addTo() {}}), marker: () => pin, latLngBounds: () => []},
     overviewMap: {
       currentScale: ['Surface current', 'kt', [0, 1], [[0, 0, 0], [255, 255, 255]]],
       currentGridLayer: grid => ({addTo() { layerTimes.push(grid.time_utc); return this; }}),

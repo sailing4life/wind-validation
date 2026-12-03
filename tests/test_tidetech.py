@@ -1,3 +1,4 @@
+from base64 import b64decode
 import json
 from datetime import UTC, datetime, timedelta
 
@@ -79,3 +80,36 @@ def test_tide_map_and_table_require_separate_viewer_code_and_reuse_provider_meta
     assert [(row["speed_kt"], row["set_deg"]) for row in series.json()] == [(0.97, 37), (0.19, 90)]
     assert requests[-1][1]["time_steps"] == "1,2"
     assert [suffix for suffix, _ in requests].count("") == 1
+
+
+def test_briefing_maps_respect_access_time_window_and_cadence(monkeypatch):
+    cycle = datetime(2026, 12, 3, 10, tzinfo=UTC)
+    times = (cycle, cycle + timedelta(minutes=30))
+    monkeypatch.setenv("TIDETECH_API_KEY", "briefing-provider")
+    monkeypatch.setenv("TIDETECH_VIEWER_CODE", "briefing-viewer")
+    requests = []
+
+    def fake_request(key, suffix="", params=None):
+        assert key == "briefing-provider"
+        if not suffix:
+            return json.dumps({"name": "rio-currents", "codes": [49, 50],
+                               "timesteps": [time.isoformat() for time in times]}).encode()
+        requests.append(params["time_steps"])
+        return _provider_grib(cycle)
+
+    monkeypatch.setattr(tidetech, "_request", fake_request)
+    client = TestClient(main.app)
+    url = "/api/rio/tidetech/briefing-maps"
+    params = {"lat": -22.925, "lon": -43.154,
+              "start_utc": times[0].isoformat(), "end_utc": times[1].isoformat()}
+    assert client.get(url, params=params).status_code == 401
+    assert requests == []
+
+    headers = {"X-TideTech-Viewer-Code": "briefing-viewer"}
+    for step, expected in ((30, times), (60, times[:1])):
+        response = client.get(url, headers=headers, params={**params, "step_minutes": step})
+        assert response.status_code == 200, response.text
+        assert response.headers["cache-control"] == "private, no-store"
+        assert [datetime.fromisoformat(frame["time_utc"]) for frame in response.json()] == list(expected)
+        assert all(b64decode(frame["jpeg_b64"]).startswith(b"\xff\xd8") for frame in response.json())
+    assert requests == ["1,2", "1"]
