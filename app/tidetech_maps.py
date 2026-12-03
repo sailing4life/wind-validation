@@ -6,13 +6,15 @@ from io import BytesIO
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 _RELIEF = Path(__file__).parent / "static" / "rio-relief.webp"
 _WEST, _SOUTH, _EAST, _NORTH = -43.3975, -23.02, -42.9175, -22.8
 _TICKS = (0, 0.1, 0.25, 0.5, 1)
 _COLOURS = ((220, 239, 233), (117, 196, 210), (85, 184, 129), (241, 163, 68), (200, 95, 94))
 _INK = "#183451"
+_MAP_WIDTH = 840
+_LEGEND_HEIGHT = 62
 
 
 def _mercator(lat):
@@ -30,7 +32,9 @@ def _background(west, south, east, north, size):
             (east - _WEST) / (_EAST - _WEST) * width,
             (top - _mercator(south)) / dy * height,
         )
-        return relief.convert("RGB").resize(size, Image.Resampling.BILINEAR, box)
+        return relief.convert("RGB").transform(
+            size, Image.Transform.EXTENT, box, Image.Resampling.BICUBIC, fillcolor="#e8f1f5",
+        )
 
 
 def _arrow(draw, x, y, east, north):
@@ -38,11 +42,11 @@ def _arrow(draw, x, y, east, north):
     if speed < 0.025:
         return
     dx, dy = east / speed, -north / speed
-    tip = (x + 7 * dx, y + 7 * dy)
-    tail = (x - 6 * dx, y - 6 * dy)
-    left = (tip[0] - 4 * dx + 3 * dy, tip[1] - 4 * dy - 3 * dx)
-    right = (tip[0] - 4 * dx - 3 * dy, tip[1] - 4 * dy + 3 * dx)
-    for colour, stroke in (("white", 4), (_INK, 2)):
+    tip = (x + 12 * dx, y + 12 * dy)
+    tail = (x - 10 * dx, y - 10 * dy)
+    left = (tip[0] - 7 * dx + 5 * dy, tip[1] - 7 * dy - 5 * dx)
+    right = (tip[0] - 7 * dx - 5 * dy, tip[1] - 7 * dy + 5 * dx)
+    for colour, stroke in (("white", 6), (_INK, 3)):
         draw.line([tail, tip], fill=colour, width=stroke)
         draw.line([left, tip, right], fill=colour, width=stroke)
 
@@ -52,14 +56,14 @@ def render_current_maps(frames, point):
         return []
     lats, lons = frames[0]["latitudes"], frames[0]["longitudes"]
     south, north, west, east = lats[0], lats[-1], lons[0], lons[-1]
-    map_width = 420
     span = _mercator(north) - _mercator(south)
-    map_height = round(map_width * span / math.radians(east - west))
-    map_height = min(600, max(240, map_height))
-    background = _background(west, south, east, north, (map_width, map_height))
+    map_height = round(_MAP_WIDTH * span / math.radians(east - west))
+    map_height = min(1200, max(480, map_height))
+    background = _background(west, south, east, north, (_MAP_WIDTH, map_height))
+    legend_font = ImageFont.load_default(size=20)
 
     def pixel(lat, lon):
-        return ((lon - west) / (east - west) * (map_width - 1),
+        return ((lon - west) / (east - west) * (_MAP_WIDTH - 1),
                 (_mercator(north) - _mercator(lat)) / span * (map_height - 1))
 
     results = []
@@ -75,11 +79,11 @@ def render_current_maps(frames, point):
             rgba[..., channel][wet] = np.interp(speed[wet], _TICKS, values)
         rgba[..., 3][wet] = 135
         shading = Image.fromarray(rgba[::-1]).resize(background.size, Image.Resampling.NEAREST)
-        image = Image.new("RGB", (map_width, map_height + 31), "#fff")
+        image = Image.new("RGB", (_MAP_WIDTH, map_height + _LEGEND_HEIGHT), "#fff")
         image.paste(background, (0, 0))
         image.paste(shading, (0, 0), shading)
         draw = ImageDraw.Draw(image)
-        row_step, col_step = math.ceil(len(lats) / 10), math.ceil(len(lons) / 11)
+        row_step, col_step = math.ceil(len(lats) / 14), math.ceil(len(lons) / 16)
         for row in range(row_step // 2, len(lats), row_step):
             for col in range(col_step // 2, len(lons), col_step):
                 if wet[row, col]:
@@ -87,14 +91,14 @@ def render_current_maps(frames, point):
         lat, lon = point
         if south <= lat <= north and west <= lon <= east:
             x, y = pixel(lat, lon)
-            draw.ellipse([x - 4, y - 4, x + 4, y + 4], fill="#7d3044", outline="white", width=2)
+            draw.ellipse([x - 8, y - 8, x + 8, y + 8], fill="#7d3044", outline="white", width=3)
         for index, tick in enumerate(_TICKS):
-            x = 7 + 34 * index
-            draw.rectangle((x, map_height + 6, x + 13, map_height + 15), fill=_COLOURS[index])
-            draw.text((x, map_height + 17), str(tick), fill=_INK)
-        draw.text((179, map_height + 8), "kt · arrows point downstream", fill=_INK)
-        draw.text((179, map_height + 19), "ESA WorldCover / Copernicus DEM", fill=_INK)
+            x = 14 + 68 * index
+            draw.rectangle((x, map_height + 12, x + 29, map_height + 31), fill=_COLOURS[index])
+            draw.text((x, map_height + 34), str(tick), fill=_INK, font=legend_font)
+        draw.text((358, map_height + 9), "kt · arrows point downstream", fill=_INK, font=legend_font)
+        draw.text((358, map_height + 33), "ESA WorldCover / Copernicus DEM", fill=_INK, font=legend_font)
         buffer = BytesIO()
-        image.save(buffer, format="JPEG", quality=86, optimize=True)
+        image.save(buffer, format="JPEG", quality=90, subsampling=0, optimize=True)
         results.append({"time_utc": frame["time_utc"], "jpeg_b64": base64.b64encode(buffer.getvalue()).decode("ascii")})
     return results

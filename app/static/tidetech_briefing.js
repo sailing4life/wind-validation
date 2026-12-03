@@ -58,6 +58,7 @@ globalThis.briefingTideTech = (() => {
       img.loading = 'lazy';
       const caption = document.createElement('figcaption');
       caption.textContent = bfFmt(frame.time_utc) + ' · ' + appTime.label();
+      bfMakeImageExpandable(img, caption.textContent);
       figure.append(img, caption);
       return figure;
     }));

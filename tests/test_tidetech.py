@@ -1,9 +1,11 @@
 from base64 import b64decode
 import json
 from datetime import UTC, datetime, timedelta
+from io import BytesIO
 
 import eccodes as ec
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from app import main, tidetech
 
@@ -111,5 +113,8 @@ def test_briefing_maps_respect_access_time_window_and_cadence(monkeypatch):
         assert response.status_code == 200, response.text
         assert response.headers["cache-control"] == "private, no-store"
         assert [datetime.fromisoformat(frame["time_utc"]) for frame in response.json()] == list(expected)
-        assert all(b64decode(frame["jpeg_b64"]).startswith(b"\xff\xd8") for frame in response.json())
+        for frame in response.json():
+            with Image.open(BytesIO(b64decode(frame["jpeg_b64"]))) as image:
+                assert image.format == "JPEG"
+                assert image.width == 840
     assert requests == ["1,2", "1"]

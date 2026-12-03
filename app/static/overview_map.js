@@ -271,7 +271,8 @@ globalThis.overviewMap = (() => {
     )];
     if (grid.values) return L.layerGroup(layers);
     const arrowPane = wrfPane('overviewWrfArrows', 420, target);
-    const rowStep = Math.ceil(height / 10), colStep = Math.ceil(width / 12);
+    const rowStep = Math.ceil(height / (grid.layer === 'current' ? 14 : 10));
+    const colStep = Math.ceil(width / (grid.layer === 'current' ? 16 : 12));
     for (let row = Math.floor(rowStep / 2); row < height; row += rowStep) {
       for (let col = Math.floor(colStep / 2); col < width; col += colStep) {
         const index = row * width + col;

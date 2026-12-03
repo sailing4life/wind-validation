@@ -7,18 +7,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Check the live briefing assets and current access
+      - name: Check both uploaded WRF domains and the sharper briefing assets
         shell: bash
         run: |
           site="https://wind-validation.jellelourens.nl"
-          curl --retry 10 --retry-all-errors --retry-delay 12 --max-time 10 -fsS "$site/static/tidetech_briefing.js?v=1" -o "$RUNNER_TEMP/tidetech_briefing.js"
-          grep -q 'briefing-maps' "$RUNNER_TEMP/tidetech_briefing.js"
-          curl -fsS "$site/api/rio/tidetech/status"
-          echo
-          status=$(curl -sS -o "$RUNNER_TEMP/tidetech-status.json" -w '%{http_code}' "$site/api/rio/tidetech/briefing-maps?lat=-22.925&lon=-43.154&start_utc=2026-12-03T08:00:00Z&end_utc=2026-12-03T09:00:00Z")
-          echo "Anonymous TideTech map request: $status"
-          test "$status" = 401 || test "$status" = 503
+          for attempt in {1..20}; do
+            if curl --max-time 8 -fsS "$site/" | grep -q 'tidetech_briefing.js?v=2'; then break; fi
+            sleep 7
+          done
+          curl -fsS "$site/static/tidetech_briefing.js?v=2" -o "$RUNNER_TEMP/tidetech_briefing.js"
+          grep -q 'bfMakeImageExpandable' "$RUNNER_TEMP/tidetech_briefing.js"
           for grid in wrf_3km wrf_9km; do
-            curl -fsSG "$site/api/grib/map-runs" --data-urlencode "lat=-22.925" --data-urlencode "lon=-43.154" --data-urlencode "model_id=$grid" |
-              python3 -c 'import json, sys; print(sys.argv[1] + " archived runs covering Rio: " + str(len(json.load(sys.stdin))))' "$grid"
+            curl -fsSG "$site/api/wrf/wind-grid" --data-urlencode "lat=-22.925" --data-urlencode "lon=-43.154" --data-urlencode "model_id=$grid" --data-urlencode "time_utc=2026-12-03T18:00:00Z" -o "$RUNNER_TEMP/$grid.json"
+            python3 -c 'import json, sys; grid=json.load(open(sys.argv[1])); assert grid["model_id"] == sys.argv[2]; print(grid["model_id"], grid["run_time_utc"], len(grid["latitudes"]), "rows ×", len(grid["longitudes"]), "columns")' "$RUNNER_TEMP/$grid.json" "$grid"
           done
