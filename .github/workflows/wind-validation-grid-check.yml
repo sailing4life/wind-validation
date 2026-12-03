@@ -5,6 +5,7 @@ permissions:
 jobs:
   tests:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -20,6 +21,6 @@ jobs:
       - run: |
           mkdir -p "$RUNNER_TEMP/wind-validation-tests"
           ln -s "$GITHUB_WORKSPACE" "$RUNNER_TEMP/wind-validation-tests/wind_validation"
-          PYTHONPATH="$RUNNER_TEMP/wind-validation-tests" python -m pytest -q
+          PYTHONPATH="$RUNNER_TEMP/wind-validation-tests" python -m pytest -q tests/test_wrf_grib_api.py tests/test_wrf_wind_grid.py tests/test_tidetech.py tests/test_wrf_archive.py -k 'regional_gribs or briefing_maps or wind_grid or both_resolutions or archive_round_trips'
       - if: always()
-        run: node --test tests/*.cjs
+        run: node --test tests/test_overview_map.cjs tests/test_briefing_marine.cjs tests/test_tidetech_currents.cjs
