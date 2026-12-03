@@ -6,8 +6,9 @@ from io import BytesIO
 import eccodes as ec
 from fastapi.testclient import TestClient
 from PIL import Image
+import pytest
 
-from app import main, tidetech
+from app import main, tidetech, tidetech_maps
 
 
 def _provider_grib(cycle):
@@ -118,3 +119,22 @@ def test_briefing_maps_respect_access_time_window_and_cadence(monkeypatch):
                 assert image.format == "JPEG"
                 assert image.width == 840
     assert requests == ["1,2", "1"]
+
+
+def test_briefing_map_frames_focus_on_the_selected_race_point(monkeypatch):
+    lats = [round(-23.0 + i / 1000, 3) for i in range(126)]
+    lons = [round(-43.251 + i / 1000, 3) for i in range(125)]
+    frame = {"latitudes": lats, "longitudes": lons, "time_utc": "2026-12-03T10:00:00Z",
+             "u": [0.2] * (len(lats) * len(lons)), "v": [0.4] * (len(lats) * len(lons))}
+    bounds = []
+
+    def background(west, south, east, north, size):
+        bounds.append((west, south, east, north))
+        return Image.new("RGB", size)
+
+    monkeypatch.setattr(tidetech_maps, "_background", background)
+    for point in ((-22.925, -43.16), (-22.940, -43.19)):
+        assert len(tidetech_maps.render_current_maps([frame], point)) == 1
+        lat, lon = point
+        assert bounds[-1] == pytest.approx((lon - 0.030, lat - 0.023, lon + 0.030, lat + 0.023),
+                                          rel=0, abs=0.00101)

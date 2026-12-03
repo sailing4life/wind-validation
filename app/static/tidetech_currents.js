@@ -74,7 +74,7 @@ globalThis.tidetechCurrents = (() => {
     map = L.map(elements.Map, {scrollWheelZoom: false}).setView(point, 12);
     addMapBasemap(map);
     const relief = map.createPane('currentsRioRelief');
-    relief.style.zIndex = '250';
+    relief.style.zIndex = '175';
     relief.style.pointerEvents = 'none';
     L.imageOverlay('/static/rio-relief.webp', globalThis.overviewMap.rioReliefBounds, {
       pane: 'currentsRioRelief', interactive: false, alt: '',

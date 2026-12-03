@@ -211,8 +211,10 @@ def _briefing_maps(
 ) -> list[dict]:
     from .tidetech_maps import render_current_maps
 
+    west, south, east, north = _BOUNDS
+    point = (lat, lon) if south <= lat <= north and west <= lon <= east else _RACE_POINT
     frames = _read_frames(_data(key, indexes, _BOUNDS), times, _RACE_POINT)
-    return render_current_maps([frame for frame in frames if frame], (lat, lon))
+    return render_current_maps([frame for frame in frames if frame], point)
 
 
 @router.get("/briefing-maps")

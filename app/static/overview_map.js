@@ -258,6 +258,48 @@ globalThis.overviewMap = (() => {
     return [[latitudes[0], longitudes[0]], [latitudes.at(-1), longitudes.at(-1)]];
   }
 
+  function gridArrows(grid, pane, rowStep, colStep, view) {
+    const {latitudes, longitudes, u10, v10} = grid;
+    const layers = [];
+    const calm = grid.layer === 'current' ? 0.025 : 0.5;
+    for (let row = Math.floor(rowStep / 2); row < latitudes.length; row += rowStep) {
+      for (let col = Math.floor(colStep / 2); col < longitudes.length; col += colStep) {
+        const index = row * longitudes.length + col;
+        if (!Number.isFinite(u10[index]) || !Number.isFinite(v10[index])) continue;
+        const position = [latitudes[row], longitudes[col]];
+        if (view && !view.contains(position)) continue;
+        layers.push(L.marker(position, {
+          pane, icon: wrfWindArrow(u10[index], v10[index], calm), interactive: false, keyboard: false,
+        }));
+      }
+    }
+    return layers;
+  }
+
+  function drawCurrentGrid(grid, target, shading, pane) {
+    const vectors = L.layerGroup([]);
+    const layer = L.layerGroup([shading, vectors]);
+    const {latitudes, longitudes} = grid;
+
+    function redraw() {
+      const start = target.project([latitudes[0], longitudes[0]]);
+      const end = target.project([latitudes.at(-1), longitudes.at(-1)]);
+      // Keep about 30 screen pixels between arrows, down to one arrow per native grid point.
+      const rowStep = Math.max(1, Math.ceil(30 * (latitudes.length - 1) / Math.abs(end.y - start.y)));
+      const colStep = Math.max(1, Math.ceil(30 * (longitudes.length - 1) / Math.abs(end.x - start.x)));
+      const visible = target.getBounds().pad(0.06);
+      vectors.clearLayers();
+      for (const arrow of gridArrows(grid, pane, rowStep, colStep, visible)) vectors.addLayer(arrow);
+    }
+
+    layer.on('add', () => {
+      target.on('moveend', redraw);
+      redraw();
+    });
+    layer.on('remove', () => target.off('moveend', redraw));
+    return layer;
+  }
+
   function drawWrfGrid(grid, target = map) {
     const {latitudes, longitudes, u10, v10} = grid;
     const width = longitudes?.length, height = latitudes?.length;
@@ -265,25 +307,14 @@ globalThis.overviewMap = (() => {
     if (!(width > 1 && height > 1) || (grid.values ? grid.values.length !== cells : u10?.length !== cells || v10?.length !== cells)) {
       throw new Error('Empty GRIB grid.');
     }
-    const layers = [L.imageOverlay(
+    const shading = L.imageOverlay(
       wrfGridImage(grid), wrfBounds(grid),
       {pane: wrfPane('overviewWrfShading', 390, target), opacity: grid.values || grid.layer === 'current' ? 0.60 : 0.44, interactive: false},
-    )];
-    if (grid.values) return L.layerGroup(layers);
+    );
+    if (grid.values) return L.layerGroup([shading]);
     const arrowPane = wrfPane('overviewWrfArrows', 420, target);
-    const rowStep = Math.ceil(height / (grid.layer === 'current' ? 14 : 10));
-    const colStep = Math.ceil(width / (grid.layer === 'current' ? 16 : 12));
-    for (let row = Math.floor(rowStep / 2); row < height; row += rowStep) {
-      for (let col = Math.floor(colStep / 2); col < width; col += colStep) {
-        const index = row * width + col;
-        if (!Number.isFinite(u10[index]) || !Number.isFinite(v10[index])) continue;
-        layers.push(L.marker([latitudes[row], longitudes[col]], {
-          pane: arrowPane, icon: wrfWindArrow(u10[index], v10[index], grid.layer === 'current' ? 0.025 : 0.5),
-          interactive: false, keyboard: false,
-        }));
-      }
-    }
-    return L.layerGroup(layers);
+    if (grid.layer === 'current') return drawCurrentGrid(grid, target, shading, arrowPane);
+    return L.layerGroup([shading, ...gridArrows(grid, arrowPane, Math.ceil(height / 10), Math.ceil(width / 12))]);
   }
 
   function renderWrfTimeChoices(relabel = false) {

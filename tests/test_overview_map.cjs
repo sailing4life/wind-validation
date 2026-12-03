@@ -67,7 +67,13 @@ function fixture({wrf = false, diagnostic = false} = {}) {
     layers: [], clearLayers() { this.layers.length = 0; },
   };
   const layers = {
-    layerGroup: children => children ? {layers: children} : observationGroup, divIcon: options => options,
+    layerGroup: children => children ? {
+      layers: children, events: {},
+      on(name, callback) { this.events[name] = callback; },
+      clearLayers() { this.layers.length = 0; },
+      addLayer(layer) { this.layers.push(layer); },
+    } : observationGroup,
+    divIcon: options => options,
     latLngBounds: () => ({contains: () => reliefCovered}),
     marker(coords, options) {
       return {
@@ -122,6 +128,40 @@ function fixture({wrf = false, diagnostic = false} = {}) {
 }
 
 const descendants = node => [node, ...node.children.flatMap(descendants)];
+
+test('current arrows use progressively more native points as the view zooms in', () => {
+  const f = fixture();
+  const axis = Array.from({length: 12}, (_, i) => i);
+  const grid = {layer: 'current', latitudes: axis, longitudes: axis, u: axis.flatMap(() => axis.map(() => 1)),
+    v: axis.flatMap(() => axis.map(() => 0))};
+  grid.u[6 * axis.length + 6] = null;
+  const listeners = new Set();
+  let pixelsPerCell = 8;
+  let visible = () => true;
+  const target = {...f.map,
+    project: ([lat, lon]) => ({x: lon * pixelsPerCell, y: -lat * pixelsPerCell}),
+    getBounds: () => ({pad: () => ({contains: point => visible(point)})}),
+    on(name, callback) { assert.equal(name, 'moveend'); listeners.add(callback); },
+    off(name, callback) { assert.equal(name, 'moveend'); listeners.delete(callback); },
+  };
+  const layer = f.controller.currentGridLayer(grid, target);
+  const [shading, vectors] = layer.layers;
+  layer.events.add();
+  assert.equal(vectors.layers.length, 8);
+
+  pixelsPerCell = 40;
+  visible = ([lat, lon]) => lat >= 4 && lat <= 8 && lon >= 4 && lon <= 8;
+  for (const refresh of listeners) refresh();
+  assert.equal(vectors.layers.length, 24);
+  assert.ok(vectors.layers.every(arrow => visible(arrow.coords)));
+  assert.ok(vectors.layers.some(arrow => arrow.coords.join(',') === '5,5'));
+  assert.ok(vectors.layers.every(arrow => arrow.coords.join(',') !== '6,6'));
+  assert.equal(layer.layers[0], shading);
+  assert.equal(f.canvases.length, 1);
+  assert.deepEqual(f.requests, []);
+  layer.events.remove();
+  assert.equal(listeners.size, 0);
+});
 
 test('the same map stays above forecast charts and moves to Analysis with its own data', () => {
   const f = fixture();

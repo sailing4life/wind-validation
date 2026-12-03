@@ -2,6 +2,7 @@
 
 import base64
 import math
+from bisect import bisect_left, bisect_right
 from io import BytesIO
 from pathlib import Path
 
@@ -15,6 +16,8 @@ _COLOURS = ((220, 239, 233), (117, 196, 210), (85, 184, 129), (241, 163, 68), (2
 _INK = "#183451"
 _MAP_WIDTH = 840
 _LEGEND_HEIGHT = 62
+_RACE_HALF_LATITUDE = 0.023
+_RACE_HALF_LONGITUDE = 0.030
 
 
 def _mercator(lat):
@@ -54,7 +57,15 @@ def _arrow(draw, x, y, east, north):
 def render_current_maps(frames, point):
     if not frames:
         return []
-    lats, lons = frames[0]["latitudes"], frames[0]["longitudes"]
+    grid_lats, grid_lons = frames[0]["latitudes"], frames[0]["longitudes"]
+    lat, lon = point
+    rows = slice(bisect_left(grid_lats, lat - _RACE_HALF_LATITUDE),
+                 bisect_right(grid_lats, lat + _RACE_HALF_LATITUDE))
+    cols = slice(bisect_left(grid_lons, lon - _RACE_HALF_LONGITUDE),
+                 bisect_right(grid_lons, lon + _RACE_HALF_LONGITUDE))
+    lats, lons = grid_lats[rows], grid_lons[cols]
+    if len(lats) < 2 or len(lons) < 2:
+        return []
     south, north, west, east = lats[0], lats[-1], lons[0], lons[-1]
     span = _mercator(north) - _mercator(south)
     map_height = round(_MAP_WIDTH * span / math.radians(east - west))
@@ -68,10 +79,11 @@ def render_current_maps(frames, point):
 
     results = []
     for frame in frames:
-        if frame["latitudes"] != lats or frame["longitudes"] != lons:
+        if frame["latitudes"] != grid_lats or frame["longitudes"] != grid_lons:
             continue
-        u = np.asarray(frame["u"], dtype=float).reshape(len(lats), len(lons))
-        v = np.asarray(frame["v"], dtype=float).reshape(u.shape)
+        shape = (len(grid_lats), len(grid_lons))
+        u = np.asarray(frame["u"], dtype=float).reshape(shape)[rows, cols]
+        v = np.asarray(frame["v"], dtype=float).reshape(shape)[rows, cols]
         speed = np.hypot(u, v) * (3600 / 1852)
         wet = np.isfinite(speed)
         rgba = np.zeros((*speed.shape, 4), dtype=np.uint8)
@@ -88,7 +100,6 @@ def render_current_maps(frames, point):
             for col in range(col_step // 2, len(lons), col_step):
                 if wet[row, col]:
                     _arrow(draw, *pixel(lats[row], lons[col]), u[row, col], v[row, col])
-        lat, lon = point
         if south <= lat <= north and west <= lon <= east:
             x, y = pixel(lat, lon)
             draw.ellipse([x - 8, y - 8, x + 8, y + 8], fill="#7d3044", outline="white", width=3)
