@@ -232,6 +232,21 @@ forecast link. PortosRio supplies observed wind at RJ-4 and Fortaleza de Santa
 Cruz, wave observations at RJ-4 and Ilha do Pai, and swell at Ilha do Pai.
 Coastal stations carry separate timestamps for each type of measurement.
 
+In Overview, **GRIB layers** opens native Rio WRF runs and temporary GRIB
+imports on a regular latitude/longitude grid. The field menu shows which
+variables the selected file contains. Precipitation is displayed in mm/h,
+with the averaging interval shown when it comes from an accumulation. The
+map time slider includes available Mendanha scans from the past two hours
+when radar is enabled. Choose **Follow map time** to compare model rain
+with a nearby radar scan or **Latest scan** to view the live radar.
+
+The **Currents** tab shows TideTech Rio Currents around the southern bay, with
+a map and a 12-hour speed and set table for the selected pin. Set
+`TIDETECH_API_KEY` to an Expedition key with access to `rio-currents` and
+`TIDETECH_VIEWER_CODE` to a separate, long random access code in Railway.
+Enter the access code in the Currents tab. The Expedition key stays on the
+server. Forecast times in this tab are shown in Rio local time.
+
 In Briefing for Rio, **Report options → Upload WRF GRIB** archives the original
 WRF GRIB2 on the service volume. The file must contain earth-relative 10 m
 wind on a regular latitude/longitude grid. The upload detects the 333 m grid

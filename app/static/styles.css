@@ -1784,6 +1784,9 @@ a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
   font-weight: 600;
   white-space: nowrap;
 }
+.overview-wrf-toolbar label[hidden] { display: none; }
+#overviewRadarModeLabel:not([hidden]) { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; }
+#overviewRadarMode { min-height: 28px; padding: 3px 6px; font-size: 11px; }
 .overview-wrf-toolbar select { min-height: 28px; max-width: 190px; padding: 3px 6px; font-size: 11px; }
 .overview-wrf-toolbar button { min-height: 28px; padding: 3px 8px; font-size: 11px; }
 .overview-wrf-toggle input { accent-color: #274773; margin: 0; }

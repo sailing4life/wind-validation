@@ -25,7 +25,7 @@ def _sample_axis(length: int) -> np.ndarray:
     return np.append(np.arange(0, length - 1, stride), length - 1)
 
 
-def _sample_indexes(message) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def _sample_indexes(message, near: tuple[float, float] | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     # Map ecCodes scan order to ascending coordinate axes using the decoded
     # coordinates. This works for both row/column and reverse scanning modes.
     cell_lats = np.round(eccodes.codes_get_array(message, "latitudes"), 9)
@@ -38,8 +38,15 @@ def _sample_indexes(message) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     native_indexes[lat_index, lon_index] = np.arange(len(cell_lats))
     if np.any(native_indexes < 0):
         raise ValueError("The archived WRF run has incomplete coordinates.")
-    lat_sample = _sample_axis(len(lats))
-    lon_sample = _sample_axis(len(lons))
+    def sample(axis: np.ndarray, center: float | None) -> np.ndarray:
+        if center is None or axis[-1] - axis[0] <= 10:
+            return _sample_axis(len(axis))
+        left = max(0, min(len(axis) - 2, np.searchsorted(axis, center - 3) - 1))
+        right = min(len(axis), max(left + 2, np.searchsorted(axis, center + 3) + 1))
+        return left + _sample_axis(right - left)
+
+    lat_sample = sample(lats, near[0] if near else None)
+    lon_sample = sample(lons, near[1] if near else None)
     return lats[lat_sample], lons[lon_sample], native_indexes[np.ix_(lat_sample, lon_sample)]
 
 

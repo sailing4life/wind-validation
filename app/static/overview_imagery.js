@@ -5,6 +5,7 @@
   const RADAR_SOURCE = 'https://dashboardradar.cor.rio/';
   const SATELLITE_INTERVAL = 10 * 60 * 1000;
   const RADAR_INTERVAL = 2 * 60 * 1000;
+  const RADAR_MATCH = 12 * 60 * 1000;
 
   let panel;
   let preview;
@@ -18,7 +19,13 @@
   let satelliteFrame;
   let radarToggle;
   let radarStatus;
+  let radarMode;
+  let radarModeLabel;
+  let radarFrames = [];
   let radarFrame;
+  let displayedUrl = '';
+  let mapTime = null;
+  let imageRevision = 0;
   let radarState = '';
   let radarRevision = 0;
   let satelliteRevision = 0;
@@ -118,6 +125,8 @@
     satelliteView.value = 'rio';
     radarToggle = document.getElementById('overviewRadarToggle');
     radarStatus = document.getElementById('overviewRadarStatus');
+    radarMode = document.getElementById('overviewRadarMode');
+    radarModeLabel = document.getElementById('overviewRadarModeLabel');
 
     satelliteDialog = add(panel, 'dialog', '', 'overview-satellite-dialog');
     satelliteDialog.id = 'overviewSatelliteDialog';
@@ -154,15 +163,13 @@
       refresh();
     });
     radarToggle.addEventListener('change', () => {
-      radarRevision++;
-      radarCheckedAt = 0;
-      radarState = '';
-      radarFrame = null;
       if (radarToggle.checked) refreshRadar(Date.now());
-      else {
-        globalThis.overviewMap?.setRadar(null);
-        renderRadarStatus();
-      }
+      else clearRadar();
+    });
+    radarMode?.addEventListener('change', selectRadarFrame);
+    document.addEventListener('overview-map-time-selected', event => {
+      mapTime = event.detail;
+      if (radarToggle.checked && radarMode?.value !== 'live') selectRadarFrame();
     });
     appTime.onChange(() => {
       renderSatelliteTime();
@@ -229,9 +236,71 @@
     }
   }
 
+  function publishRadarTimes() {
+    if (radarModeLabel) radarModeLabel.hidden = !radarToggle.checked;
+    if (typeof CustomEvent !== 'function') return;
+    document.dispatchEvent(new CustomEvent('overview-radar-times', {
+      detail: radarToggle.checked ? radarFrames.map(frame => frame.time_utc) : [],
+    }));
+  }
+
+  function clearRadar() {
+    radarRevision++;
+    imageRevision++;
+    radarCheckedAt = 0;
+    radarFrames = [];
+    radarFrame = null;
+    displayedUrl = '';
+    radarState = '';
+    globalThis.overviewMap?.setRadar(null);
+    publishRadarTimes();
+    renderRadarStatus();
+  }
+
+  async function selectRadarFrame() {
+    if (!radarToggle.checked || !radarFrames.length) return;
+    const now = Date.now();
+    const target = Date.parse(mapTime);
+    const live = radarMode?.value === 'live' || !Number.isFinite(target);
+    const latest = radarFrames.at(-1);
+    const candidate = live ? latest : radarFrames.reduce((a, b) => (
+      Math.abs(Date.parse(b.time_utc) - target) < Math.abs(Date.parse(a.time_utc) - target) ? b : a
+    ));
+    const future = !live && target > now;
+    const missing = !live && Math.abs(Date.parse(candidate.time_utc) - target) > RADAR_MATCH;
+    if (future || missing || (live && latest.stale)) {
+      imageRevision++;
+      displayedUrl = '';
+      globalThis.overviewMap?.setRadar(null);
+      radarFrame = null;
+      radarState = future ? 'Radar observations are available for past times.'
+        : missing ? 'No Mendanha scan within 12 minutes of the selected time.'
+          : `Mendanha frame from ${appTime.format(latest.time_utc)} (${appTime.label()}) is stale.`;
+      renderRadarStatus();
+      return;
+    }
+    if (displayedUrl === candidate.image_url) return;
+    displayedUrl = candidate.image_url;
+    const revision = ++imageRevision;
+    radarFrame = null;
+    radarState = 'Loading radar image…';
+    renderRadarStatus();
+    const attached = await globalThis.overviewMap?.setRadar(candidate, renderRadarStatus);
+    if (revision !== imageRevision) return;
+    if (attached === false) {
+      displayedUrl = '';
+      radarState = 'This Mendanha image is unavailable. Try another scan time.';
+    } else {
+      radarFrame = candidate;
+      radarState = '';
+    }
+    renderRadarStatus();
+  }
+
   async function refreshRadar(now) {
     if (!radarToggle.checked || now - radarCheckedAt < RADAR_INTERVAL) return;
     radarCheckedAt = now;
+    if (radarModeLabel) radarModeLabel.hidden = false;
     const revision = ++radarRevision;
     if (!radarFrame) {
       radarState = 'Loading radar…';
@@ -243,30 +312,27 @@
       const frame = await response.json();
       if (revision !== radarRevision) return;
       if (!frame?.image_url || !frame.time_utc) throw new Error('Radar frame missing');
-      if (frame.stale) {
-        globalThis.overviewMap?.setRadar(null);
-        radarFrame = null;
-        radarState = `Mendanha frame from ${appTime.format(frame.time_utc)} (${appTime.label()}) is stale.`;
-      } else {
-        const attached = await globalThis.overviewMap?.setRadar(frame, renderRadarStatus);
-        if (revision !== radarRevision) return;
-        if (attached === false) throw new Error('Radar image unavailable');
-        radarFrame = frame;
-        radarState = '';
-      }
+      radarFrames = (frame.frames || [frame]).filter(scan => scan.image_url && Number.isFinite(Date.parse(scan.time_utc)))
+        .sort((a, b) => Date.parse(a.time_utc) - Date.parse(b.time_utc));
+      publishRadarTimes();
+      await selectRadarFrame();
     } catch {
       if (revision !== radarRevision) return;
+      imageRevision++;
+      displayedUrl = '';
       globalThis.overviewMap?.setRadar(null);
       radarFrame = null;
+      radarFrames = [];
+      publishRadarTimes();
       radarState = 'Radar overlay unavailable. Open COR Rio radar for the source view.';
     }
     renderRadarStatus();
   }
 
   function refresh() {
-    if (!panel || panel.hidden || document.hidden || !onScreen) return;
+    if (!panel || panel.hidden || document.hidden) return;
     const now = Date.now();
-    refreshSatellite(now);
+    if (onScreen) refreshSatellite(now);
     refreshRadar(now);
   }
 
@@ -279,11 +345,7 @@
       if (satelliteDialog?.open) satelliteDialog.close();
       if (radarToggle?.checked) {
         radarToggle.checked = false;
-        radarRevision++;
-        radarCheckedAt = 0;
-        radarFrame = null;
-        globalThis.overviewMap?.setRadar(null);
-        renderRadarStatus();
+        clearRadar();
       }
       return;
     }

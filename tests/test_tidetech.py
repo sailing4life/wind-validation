@@ -1,0 +1,81 @@
+import json
+from datetime import UTC, datetime, timedelta
+
+import eccodes as ec
+from fastapi.testclient import TestClient
+
+from app import main, tidetech
+
+
+def _provider_grib(cycle):
+    data = bytearray()
+    for lead, levels in [(0, (0.3, 0.4)), (30, (0.1, 0.0))]:
+        for parameter, value in zip((49, 50), levels):
+            msg = ec.codes_grib_new_from_samples("regular_ll_sfc_grib1")
+            try:
+                for key, setting in {
+                    "table2Version": 255, "indicatorOfParameter": parameter, "indicatorOfUnitOfTimeRange": 0,
+                    "P1": lead, "dataDate": int(cycle.strftime("%Y%m%d")), "dataTime": cycle.hour * 100,
+                    "Ni": 3, "Nj": 2, "latitudeOfFirstGridPointInDegrees": -22.925,
+                    "latitudeOfLastGridPointInDegrees": -22.926, "longitudeOfFirstGridPointInDegrees": 316.845,
+                    "longitudeOfLastGridPointInDegrees": 316.847, "iDirectionIncrementInDegrees": 0.001,
+                    "jDirectionIncrementInDegrees": 0.001, "uvRelativeToGrid": 0,
+                }.items():
+                    ec.codes_set(msg, key, setting)
+                ec.codes_set_values(msg, [value] * 6)
+                data.extend(ec.codes_get_message(msg))
+                data.extend(bytes(-len(data) % 8))
+            finally:
+                ec.codes_release(msg)
+    return bytes(data)
+
+
+def test_tide_map_and_table_require_separate_viewer_code_and_reuse_provider_metadata(monkeypatch):
+    client = TestClient(main.app)
+    monkeypatch.delenv("TIDETECH_API_KEY", raising=False)
+    assert client.get("/api/rio/tidetech/status").json() == {"configured": False}
+    assert client.get("/api/rio/tidetech/catalog").status_code == 503
+    monkeypatch.setenv("TIDETECH_API_KEY", "fixture-provider")
+    monkeypatch.setenv("TIDETECH_VIEWER_CODE", "fixture-viewer")
+    requests = []
+    cycle = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+    times = (cycle, cycle + timedelta(minutes=30))
+    data = _provider_grib(cycle)
+
+    def fake_request(key, suffix="", params=None):
+        assert key == "fixture-provider"
+        requests.append((suffix, params))
+        if not suffix:
+            return json.dumps({"name": "rio-currents", "codes": [49, 50],
+                               "timesteps": [time.isoformat() for time in times]}).encode()
+        assert params["codes"] == "49,50" and params["no_redirect"] == "true"
+        return data
+
+    monkeypatch.setattr(tidetech, "_request", fake_request)
+    url = "/api/rio/tidetech"
+    assert client.get(url + "/catalog").status_code == 401
+    assert client.get(url + "/frame", params={"time_utc": times[0].isoformat()}).status_code == 401
+    assert client.get(url + "/series", params={
+        "start_utc": times[0].isoformat(), "lat": -22.925, "lon": -43.154,
+    }).status_code == 401
+    assert requests == []
+
+    auth = {"X-TideTech-Viewer-Code": "fixture-viewer"}
+    catalog = client.get(url + "/catalog", headers=auth)
+    assert catalog.json()["times_utc"] == [time.isoformat() for time in times]
+    assert catalog.headers["cache-control"] == "private, no-store"
+    map_frame = client.get(url + "/frame", headers=auth, params={"time_utc": times[1].isoformat()})
+    assert map_frame.status_code == 200, map_frame.text
+    assert map_frame.json()["u"] == [0.1] * 6
+    assert requests[-1][1]["time_steps"] == "2"
+    assert client.get(url + "/frame", headers=auth, params={
+        "time_utc": (times[0] - timedelta(hours=4)).isoformat(),
+    }).status_code == 404
+
+    series = client.get(url + "/series", headers=auth, params={
+        "start_utc": times[0].isoformat(), "lat": -22.925, "lon": -43.154,
+    })
+    assert series.status_code == 200, series.text
+    assert [(row["speed_kt"], row["set_deg"]) for row in series.json()] == [(0.97, 37), (0.19, 90)]
+    assert requests[-1][1]["time_steps"] == "1,2"
+    assert [suffix for suffix, _ in requests].count("") == 1

@@ -45,6 +45,7 @@ from .schemas import (
     ValidatePointResponse,
 )
 from .services import ValidationService, run_hourly_refresh
+from .tidetech import router as tidetech_router
 
 # Only one windmap generation at a time — GRIB download + rendering is memory-heavy
 _windmap_sem = asyncio.Semaphore(1)
@@ -115,6 +116,7 @@ async def _refresh_in_background() -> None:
 
 
 app = FastAPI(title=SETTINGS.app_name, lifespan=lifespan)
+app.include_router(tidetech_router)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
@@ -514,12 +516,77 @@ async def windmap_frames(
 _ALLOWED_GRIB_SUFFIXES = {".grib", ".grb", ".grib2", ".grb2"}
 
 
+@app.get("/api/grib/map-runs")
+def grib_map_runs(
+    lat: float = Query(..., ge=-90, le=90),
+    lon: float = Query(..., ge=-180, le=180),
+    model_id: str = Query(WRF_1KM_ID),
+) -> list[dict]:
+    from .wrf_archive import list_wrf_gribs
+
+    return [run for run in list_wrf_gribs(WRF_GRIB_DIR)
+            if run["model_id"] == model_id and in_bbox(lat, lon, run["coverage_bbox"])][:24]
+
+
+def _grib_map_path(source: str) -> Path:
+    if source.startswith("wrf_grib_"):
+        from .wrf_archive import wrf_grib_path
+
+        path = wrf_grib_path(WRF_GRIB_DIR, source.removeprefix("wrf_grib_"))
+    else:
+        path = _uploaded_gribs.get(source.removeprefix("upload_"))
+    if path is None or not path.is_file():
+        raise HTTPException(status_code=404, detail="This GRIB is unavailable.")
+    return path
+
+
+@app.get("/api/grib/map-catalog")
+def grib_map_catalog(source: str) -> dict:
+    from eccodes import CodesInternalError
+
+    from .grib_map import map_catalog
+
+    path = _grib_map_path(source)
+    try:
+        return map_catalog(path)
+    except (OSError, ValueError, CodesInternalError) as exc:
+        raise HTTPException(status_code=422, detail="No readable map layers in this GRIB.") from exc
+
+
+@app.get("/api/grib/map-grid")
+def grib_map_grid(
+    source: str,
+    layer: str,
+    lat: float = Query(..., ge=-90, le=90),
+    lon: float = Query(..., ge=-180, le=180),
+    time_utc: datetime | None = None,
+) -> dict:
+    from eccodes import CodesInternalError
+
+    from .grib_map import LAYERS, map_frame
+
+    if layer not in LAYERS:
+        raise HTTPException(status_code=422, detail="Choose a supported GRIB layer.")
+    path = _grib_map_path(source)
+    if time_utc is not None and time_utc.tzinfo is None:
+        time_utc = time_utc.replace(tzinfo=UTC)
+    try:
+        result = map_frame(path, layer, lat, lon, time_utc)
+    except (OSError, ValueError, CodesInternalError) as exc:
+        raise HTTPException(status_code=422, detail="This GRIB layer could not be decoded.") from exc
+    if result is None:
+        raise HTTPException(status_code=404, detail="No frame for this layer, time and location.")
+    return result
+
+
 @app.post("/api/upload-grib")
-async def upload_grib(file: UploadFile = File(...)) -> dict:
-    """Accept a GRIB file upload, validate it contains 10 m wind, return an upload_id."""
+async def upload_grib(file: UploadFile = File(...), viewer: bool = False) -> dict:
+    """Import a GRIB for the briefing wind maps or the interactive viewer."""
     suffix = Path(file.filename or "upload.grib").suffix.lower()
     if suffix not in _ALLOWED_GRIB_SUFFIXES:
         raise HTTPException(status_code=400, detail=f"Unsupported file type '{suffix}'. Expected .grib/.grb/.grib2")
+    if viewer and file.size is not None and file.size > 64 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Choose a GRIB no larger than 64 MiB.")
     upload_id = uuid.uuid4().hex
     dest = UPLOAD_DIR / f"{upload_id}{suffix}"
     try:
@@ -528,17 +595,23 @@ async def upload_grib(file: UploadFile = File(...)) -> dict:
     finally:
         file.file.close()
     def _validate():
+        if viewer:
+            from .grib_map import map_catalog
+
+            return map_catalog(dest)
         from .windmap import _cfgrib_wind  # noqa: PLC0415
         u_da, v_da = _cfgrib_wind(str(dest))
         del u_da, v_da
 
     try:
-        await asyncio.to_thread(_validate)
+        catalog = await asyncio.to_thread(_validate)
     except Exception as exc:
         dest.unlink(missing_ok=True)
-        raise HTTPException(status_code=400, detail=f"Could not read 10 m wind from GRIB: {exc}")
+        field = "map layers" if viewer else "10 m wind"
+        raise HTTPException(status_code=400, detail=f"Could not read {field} from GRIB: {exc}")
     _uploaded_gribs[upload_id] = dest
-    return {"upload_id": upload_id, "filename": file.filename, "model_id": f"upload_{upload_id}"}
+    return {"upload_id": upload_id, "filename": file.filename, "model_id": f"upload_{upload_id}",
+            **({"catalog": catalog} if viewer else {})}
 
 
 @app.post("/api/validate-expedition-log")
@@ -906,12 +979,12 @@ async def current_atlas_tides(
 
 @app.get("/api/overview/radar")
 async def overview_radar() -> dict:
-    from .overview_media import mendanha_latest
+    from .overview_media import mendanha_history
 
-    frame = await mendanha_latest()
-    if frame is None:
+    frames = await mendanha_history()
+    if not frames:
         raise HTTPException(status_code=503, detail="Mendanha radar unavailable")
-    return frame
+    return {**frames[-1], "frames": frames}
 
 
 @app.get("/api/overview/radar/image/{filename}")

@@ -10,12 +10,41 @@ globalThis.overviewMap = (() => {
   const wrfControls = document.getElementById('overviewWrfControls');
   const wrfToggle = document.getElementById('overviewWrfToggle');
   const wrfModel = document.getElementById('overviewWrfModel');
+  const wrfRun = document.getElementById('overviewWrfRun');
+  const wrfRunLabel = document.getElementById('overviewWrfRunLabel');
+  const wrfField = document.getElementById('overviewWrfField');
+  const gribImport = document.getElementById('overviewGribImport');
+  const gribFile = document.getElementById('overviewGribFile');
   const wrfTime = document.getElementById('overviewWrfTime');
   const wrfFit = document.getElementById('overviewWrfFit');
   const wrfStatus = document.getElementById('overviewWrfStatus');
   const wrfLegend = document.getElementById('overviewWrfLegend');
   const wrfNames = {wrf_rio: 'WRF 1 km', wrf_333m: 'WRF 333 m'};
   const wrfColours = [[220, 239, 233], [117, 196, 210], [85, 184, 129], [241, 163, 68], [200, 95, 94]];
+  const cloudColours = [[211, 228, 238], [177, 196, 219], [135, 155, 194], [95, 110, 166], [60, 67, 117]];
+  const tempColours = [[65, 98, 176], [106, 192, 220], [236, 234, 162], [238, 158, 66], [176, 51, 61]];
+  const gribFields = {
+    wind: ['Wind · 10 m', 'kt', [0, 8, 16, 24, 32], wrfColours],
+    rain: ['Precipitation rate', 'mm/h', [0, 0.5, 2, 8, 25], [[240, 248, 255], [101, 193, 223], [49, 118, 185], [123, 66, 162], [189, 39, 93]]],
+    cloud: ['Total cloud', '%', [0, 25, 50, 75, 100], cloudColours],
+    low_cloud: ['Low cloud', '%', [0, 25, 50, 75, 100], cloudColours],
+    temp_2m: ['Temperature · 2 m', '°C', [8, 16, 24, 32, 40], tempColours],
+    rh_2m: ['Relative humidity · 2 m', '%', [0, 25, 50, 75, 100], cloudColours],
+    temp_925: ['Temperature · 925 hPa', '°C', [0, 8, 16, 24, 32], tempColours],
+    rh_925: ['Relative humidity · 925 hPa', '%', [0, 25, 50, 75, 100], cloudColours],
+    wind_925: ['Wind · 925 hPa', 'kt', [0, 10, 20, 30, 40], wrfColours],
+    mslp: ['Sea-level pressure', 'hPa', [990, 1000, 1010, 1020, 1030], tempColours],
+    gust: ['Wind gusts', 'kt', [0, 10, 20, 30, 40], wrfColours],
+    solar_flux: ['Surface solar radiation', 'W/m²', [0, 250, 500, 750, 1000], tempColours],
+    current: ['Surface current', 'kt', [0, 0.1, 0.25, 0.5, 1], wrfColours],
+  };
+  const gribUploads = new Map();
+  const gribCatalogs = new Map();
+  let gribRuns = [];
+  let gribRunsKey = '';
+  let runRequest = null;
+  let catalogRequest = null;
+  let gribSource = '';
   const rioReliefBounds = [[-23.02, -43.3975], [-22.8, -42.9175]];
   const rioReliefLabels = [
     [-22.915, -43.232, 'Rio de Janeiro'],
@@ -126,7 +155,9 @@ globalThis.overviewMap = (() => {
       radar = null;
     }
     if (!key || !frame.bounds) return Promise.resolve(false);
-    const layer = L.imageOverlay(key, frame.bounds, {opacity: 0.62, interactive: false, zIndex: 180});
+    const layer = L.imageOverlay(key, frame.bounds, {
+      pane: wrfPane('overviewRadar', 410), opacity: 0.62, interactive: false,
+    });
     let finish;
     const done = new Promise(resolve => { finish = resolve; });
     layer.once('load', () => finish(true));
@@ -172,8 +203,8 @@ globalThis.overviewMap = (() => {
     return 'clear';
   }
 
-  function wrfPane(name, zIndex) {
-    const pane = map.getPane(name) || map.createPane(name);
+  function wrfPane(name, zIndex, target = map) {
+    const pane = target.getPane(name) || target.createPane(name);
     pane.style.zIndex = zIndex;
     pane.style.pointerEvents = 'none';
     return name;
@@ -186,15 +217,19 @@ globalThis.overviewMap = (() => {
     canvas.height = height;
     const context = canvas.getContext('2d');
     const pixels = context.createImageData(width, height);
+    const [,,, colours] = gribFields[grid.layer || 'wind'];
+    const ticks = gribFields[grid.layer || 'wind'][2];
     for (let row = 0; row < height; row++) {
       for (let col = 0; col < width; col++) {
         const index = row * width + col;
-        const u = grid.u10[index], v = grid.v10[index];
-        if (!Number.isFinite(u) || !Number.isFinite(v)) continue;
-        const colour = Math.min(4, Math.hypot(u, v) * knotsPerMetrePerSecond / 8);
-        const lower = Math.floor(colour);
-        const fraction = colour - lower;
-        const a = wrfColours[lower], b = wrfColours[Math.min(4, lower + 1)];
+        const u = grid.u10?.[index], v = grid.v10?.[index];
+        const value = grid.values ? grid.values[index] : (u == null || v == null ? null : Math.hypot(u, v) * knotsPerMetrePerSecond);
+        if (!Number.isFinite(value) || (grid.layer === 'rain' && value === 0)) continue;
+        const upper = ticks.findIndex(tick => tick > value);
+        const high = upper < 0 ? ticks.length - 1 : Math.max(1, upper);
+        const low = high - 1;
+        const fraction = Math.max(0, Math.min(1, (value - ticks[low]) / (ticks[high] - ticks[low])));
+        const a = colours[low], b = colours[high];
         const pixel = ((height - row - 1) * width + col) * 4;
         for (let band = 0; band < 3; band++) pixels.data[pixel + band] = a[band] + fraction * (b[band] - a[band]);
         pixels.data[pixel + 3] = 255;
@@ -204,9 +239,9 @@ globalThis.overviewMap = (() => {
     return canvas.toDataURL();
   }
 
-  function wrfWindArrow(u, v) {
+  function wrfWindArrow(u, v, calm = 0.5) {
     const bearing = Math.atan2(u, v) * 180 / Math.PI;
-    const shape = Math.hypot(u, v) < 0.5
+    const shape = Math.hypot(u, v) < calm
       ? '<circle cx="9" cy="9" r="2"/>'
       : '<path d="M9 15V3m-4 4 4-4 4 4"/>';
     return L.divIcon({
@@ -219,24 +254,26 @@ globalThis.overviewMap = (() => {
     return [[latitudes[0], longitudes[0]], [latitudes.at(-1), longitudes.at(-1)]];
   }
 
-  function drawWrfGrid(grid) {
+  function drawWrfGrid(grid, target = map) {
     const {latitudes, longitudes, u10, v10} = grid;
     const width = longitudes?.length, height = latitudes?.length;
-    if (!(width > 1 && height > 1) || u10?.length !== width * height || v10?.length !== u10.length) {
-      throw new Error('Empty WRF grid.');
+    const cells = width * height;
+    if (!(width > 1 && height > 1) || (grid.values ? grid.values.length !== cells : u10?.length !== cells || v10?.length !== cells)) {
+      throw new Error('Empty GRIB grid.');
     }
     const layers = [L.imageOverlay(
       wrfGridImage(grid), wrfBounds(grid),
-      {pane: wrfPane('overviewWrfShading', 390), opacity: 0.44, interactive: false},
+      {pane: wrfPane('overviewWrfShading', 390, target), opacity: grid.values || grid.layer === 'current' ? 0.60 : 0.44, interactive: false},
     )];
-    const arrowPane = wrfPane('overviewWrfArrows', 420);
+    if (grid.values) return L.layerGroup(layers);
+    const arrowPane = wrfPane('overviewWrfArrows', 420, target);
     const rowStep = Math.ceil(height / 10), colStep = Math.ceil(width / 12);
     for (let row = Math.floor(rowStep / 2); row < height; row += rowStep) {
       for (let col = Math.floor(colStep / 2); col < width; col += colStep) {
         const index = row * width + col;
         if (!Number.isFinite(u10[index]) || !Number.isFinite(v10[index])) continue;
         layers.push(L.marker([latitudes[row], longitudes[col]], {
-          pane: arrowPane, icon: wrfWindArrow(u10[index], v10[index]),
+          pane: arrowPane, icon: wrfWindArrow(u10[index], v10[index], grid.layer === 'current' ? 0.025 : 0.5),
           interactive: false, keyboard: false,
         }));
       }
@@ -261,7 +298,8 @@ globalThis.overviewMap = (() => {
   }
 
   function wrfActive() {
-    return !!(onForecast && wrfToggle?.checked && pointCoordinates(currentLocation) && appTime.isRio(currentLocation));
+    return !!(onForecast && wrfToggle?.checked && pointCoordinates(currentLocation) &&
+      (appTime.isRio(currentLocation) || gribUploads.has(wrfModel?.value)));
   }
 
   function utcTime(value) {
@@ -295,9 +333,31 @@ globalThis.overviewMap = (() => {
 
   function showWrfStatus(grid) {
     if (!wrfStatus) return;
-    const name = wrfNames[grid.model_id];
-    wrfStatus.textContent = `${name} · ${appTime.format(grid.time_utc)} · ${appTime.label()} · run ${appTime.format(grid.run_time_utc)}`;
+    const name = wrfNames[grid.model_id] || gribUploads.get(wrfModel?.value) || 'GRIB';
+    const interval = grid.interval_start_utc ? ` · mean since ${appTime.format(grid.interval_start_utc)}` : '';
+    const reading = diagnosticPinReading(grid);
+    wrfStatus.textContent = `${name} · ${appTime.format(grid.time_utc)} · ${appTime.label()} · run ${appTime.format(grid.run_time_utc)}${interval}${reading}`;
     wrfStatus.title = `Model run ${new Date(grid.run_time_utc).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+  }
+
+  function diagnosticPinReading(grid) {
+    if (!grid.values && grid.layer !== 'current' && grid.layer !== 'wind_925') return '';
+    const [lat, lon] = pointCoordinates(currentLocation);
+    const nearest = (axis, coordinate) => axis.reduce((i, value, j) => (
+      Math.abs(value - coordinate) < Math.abs(axis[i] - coordinate) ? j : i
+    ), 0);
+    const index = nearest(grid.latitudes, lat) * grid.longitudes.length + nearest(grid.longitudes, lon);
+    if (grid.values) {
+      const value = grid.values[index];
+      return Number.isFinite(value) ? ` · Pin ${value.toFixed(1)} ${gribFields[grid.layer][1]}` : ' · No data at pin';
+    }
+    const u = grid.u10[index], v = grid.v10[index];
+    if (!Number.isFinite(u) || !Number.isFinite(v)) return ' · No data at pin';
+    const speed = Math.hypot(u, v) * knotsPerMetrePerSecond;
+    const bearing = Math.atan2(u, v) * 180 / Math.PI;
+    const direction = speed < 0.05 ? '' : grid.layer === 'current'
+      ? ` toward ${degrees(bearing)}°` : ` from ${degrees(bearing + 180)}°`;
+    return ` · Pin ${speed.toFixed(2)} kt${direction}`;
   }
 
   function clearWrfGrid() {
@@ -320,16 +380,93 @@ globalThis.overviewMap = (() => {
     showWrfStatus(grid);
     wrfDisplayed = {key, grid, layer};
     map.addLayer(layer);
-    if (wrfLegend) wrfLegend.hidden = false;
+    if (wrfLegend) {
+      wrfLegend.hidden = false;
+      const [label, unit, ticks, colours] = gribFields[grid.layer || 'wind'];
+      const field = document.getElementById('overviewWrfLegendField');
+      const ramp = document.getElementById('overviewWrfRamp');
+      const scale = document.getElementById('overviewWrfTicks');
+      if (field && ramp && scale) {
+        field.textContent = label;
+        ramp.style.background = `linear-gradient(90deg, ${colours.map(rgb => `rgb(${rgb.join(',')})`).join(',')})`;
+        scale.replaceChildren(...ticks.map((tick, i) => cardText('span', '', i === ticks.length - 1 ? `${tick} ${unit}` : tick)));
+      }
+    }
     if (wrfFit) wrfFit.disabled = false;
     publishTimeline();
+  }
+
+  function gribOption(value, label) {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = label;
+    return option;
+  }
+
+  function renderGribRuns() {
+    if (!wrfRun) return;
+    const previous = wrfRun.value;
+    wrfRun.replaceChildren(gribOption('', 'Auto'), ...gribRuns.map(run => (
+      gribOption(run.run_id, appTime.format(run.run_time_utc))
+    )));
+    wrfRun.value = gribRuns.some(run => run.run_id === previous) ? previous : '';
+  }
+
+  async function loadGribRuns(pos, model) {
+    if (!wrfRun || !wrfControls.open || !wrfNames[model]) return;
+    const key = new URLSearchParams({lat: pos[0], lon: pos[1], model_id: model}).toString();
+    if (gribRunsKey === key || runRequest === key) return;
+    runRequest = key;
+    try {
+      const response = await fetch(`/api/grib/map-runs?${key}`);
+      if (!response.ok) return;
+      const runs = await response.json();
+      if (runRequest !== key) return;
+      gribRuns = runs;
+      gribRunsKey = key;
+      renderGribRuns();
+      refreshWrf();
+    } finally {
+      if (runRequest === key) runRequest = null;
+    }
+  }
+
+  function renderGribFields(source, layer) {
+    if (!wrfField) return;
+    const catalog = gribCatalogs.get(source);
+    wrfField.replaceChildren(...Object.entries(gribFields).map(([key, [label]]) => {
+      const option = gribOption(key, label);
+      option.disabled = catalog ? !catalog.layers[key] && key !== layer : key !== 'wind';
+      if (catalog && !catalog.layers[key]) option.textContent += ' · missing';
+      return option;
+    }));
+    wrfField.value = layer;
+  }
+
+  async function loadGribCatalog(source) {
+    if (!wrfField || !wrfControls.open || !source || gribCatalogs.has(source) || catalogRequest === source) return;
+    catalogRequest = source;
+    try {
+      const response = await fetch(`/api/grib/map-catalog?source=${encodeURIComponent(source)}`);
+      if (!response.ok) return;
+      const catalog = await response.json();
+      gribCatalogs.set(source, catalog);
+      if (gribCatalogs.size > 24) gribCatalogs.delete(gribCatalogs.keys().next().value);
+      if (gribSource === source) {
+        renderGribFields(source, wrfField.value);
+        refreshWrf();
+      }
+    } finally {
+      if (catalogRequest === source) catalogRequest = null;
+    }
   }
 
   async function refreshWrf() {
     if (!wrfControls || !wrfToggle) return;
     const pos = pointCoordinates(currentLocation);
     const rio = pos && appTime.isRio(currentLocation);
-    wrfControls.hidden = !rio;
+    wrfControls.hidden = !pos;
+    if (wrfToggle) wrfToggle.disabled = !rio && !gribUploads.has(wrfModel?.value);
     if (!wrfActive()) {
       clearWrfGrid();
       if (wrfTime) wrfTime.disabled = true;
@@ -345,21 +482,52 @@ globalThis.overviewMap = (() => {
     }
     const model = wrfModel?.value || preferred?.model_id || 'wrf_rio';
     const nativeModel = nativeModels.find(series => series.model_id === model);
-    const run = nativeModel?.native_grib_id;
-    const timelineKey = `${model}:${run || ''}`;
+    const uploaded = gribUploads.has(model);
+    if (wrfRunLabel) wrfRunLabel.hidden = uploaded;
+    loadGribRuns(pos, model).catch(() => {});
+    const layer = wrfField?.value || 'wind';
+    const requested = wrfTimeChoice || chosenHour || pointForecast()?.hour.time_utc;
+    let time = appTime.parse(requested);
+    const matchingRun = gribRuns.find(run => run.model_id === model &&
+      (!Number.isFinite(time.getTime()) || (Date.parse(run.first_valid_time_utc) <= time && time <= Date.parse(run.last_valid_time_utc))));
+    const run = wrfRun?.value || matchingRun?.run_id || nativeModel?.native_grib_id ||
+      gribRuns.find(item => item.model_id === model)?.run_id;
+    const source = uploaded ? model : run ? `wrf_grib_${run}` : '';
+    if (gribSource !== source) {
+      gribSource = source;
+      renderGribFields(source, layer);
+    }
+    loadGribCatalog(source).catch(() => {});
+    const catalog = gribCatalogs.get(source);
+    const catalogTimes = catalog?.layers[layer];
+    const gridTimes = gribRuns.find(item => item.run_id === run)?.valid_times_utc;
+    const timelineKey = `${model}:${run || ''}:${layer}:${!!catalog}`;
     if (wrfTimelineKey !== timelineKey) {
       wrfTimelineKey = timelineKey;
-      updateWrfTimes(nativeModel?.hours?.map(hour => hour.time_utc) || []);
+      updateWrfTimes(catalogTimes || (layer === 'wind' && !uploaded
+        ? gridTimes || nativeModel?.hours?.map(hour => hour.time_utc) || [] : []));
       if (!wrfTimes.includes(wrfTimeChoice)) wrfTimeChoice = '';
+      time = appTime.parse(wrfTimeChoice || chosenHour || pointForecast()?.hour.time_utc);
       renderPoint();
     }
     renderWrfTimeChoices();
-    const requested = wrfTimeChoice || chosenHour || pointForecast()?.hour.time_utc;
-    const params = new URLSearchParams({lat: pos[0], lon: pos[1], model_id: model});
-    if (run) params.set('run_id', run);
-    const time = appTime.parse(requested);
+    if ((catalog && !catalogTimes) || (layer !== 'wind' && !source)) {
+      clearWrfGrid();
+      if (wrfStatus) wrfStatus.textContent = `${gribFields[layer][0]} is missing from this GRIB.`;
+      publishTimeline();
+      return;
+    }
+    const diagnostic = uploaded || layer !== 'wind';
+    const params = new URLSearchParams({lat: pos[0], lon: pos[1]});
+    if (diagnostic) {
+      params.set('source', source);
+      params.set('layer', layer);
+    } else {
+      params.set('model_id', model);
+      if (run) params.set('run_id', run);
+    }
     if (Number.isFinite(time.getTime())) params.set('time_utc', time.toISOString());
-    const key = params.toString();
+    const key = `/api/${diagnostic ? 'grib/map-grid' : 'wrf/wind-grid'}?${params}`;
     if (wrfRequest?.key === key || wrfDisplayed?.key === key) {
       publishTimeline();
       return;
@@ -372,29 +540,39 @@ globalThis.overviewMap = (() => {
     }
     const request = {key, controller: new AbortController()};
     wrfRequest = request;
-    if (wrfStatus) wrfStatus.textContent = 'Loading WRF wind…';
+    if (wrfStatus) wrfStatus.textContent = `Loading ${gribFields[layer][0].toLowerCase()}…`;
     publishTimeline();
     try {
-      const response = await fetch(`/api/wrf/wind-grid?${key}`, {signal: request.controller.signal});
+      const response = await fetch(key, {signal: request.controller.signal});
       if (wrfRequest !== request) return;
       if (response.status === 404) {
-        if (wrfModel && !wrfModelChosen && !nativeModels.length && model === 'wrf_rio') {
+        if (!diagnostic && wrfModel && !wrfModelChosen && !nativeModels.length && model === 'wrf_rio' && !run) {
           wrfModel.value = 'wrf_333m';
           wrfRequest = null;
           refreshWrf();
           return;
         }
-        if (wrfStatus) wrfStatus.textContent = `No archived ${wrfNames[model]} wind for this time and area.`;
+        if (wrfStatus) wrfStatus.textContent = diagnostic
+          ? `No ${gribFields[layer][0].toLowerCase()} frame for this time and area.`
+          : `No archived ${wrfNames[model]} wind for this time and area.`;
         return;
       }
       if (!response.ok) throw new Error('WRF request failed.');
       const grid = await response.json();
       if (wrfRequest !== request) return;
+      if (diagnostic) {
+        grid.model_id = model;
+        grid.valid_times_utc = catalogTimes;
+        if (grid.u) {
+          grid.u10 = grid.u;
+          grid.v10 = grid.v;
+        }
+      }
       showWrfGrid(key, grid);
       wrfCache.set(key, {grid, checkedAt: Date.now()});
       if (wrfCache.size > 6) wrfCache.delete(wrfCache.keys().next().value);
     } catch (error) {
-      if (wrfRequest === request && wrfStatus) wrfStatus.textContent = 'WRF wind layer is temporarily unavailable.';
+      if (wrfRequest === request && wrfStatus) wrfStatus.textContent = 'The selected GRIB layer is unavailable.';
     } finally {
       if (wrfRequest === request) wrfRequest = null;
     }
@@ -406,11 +584,56 @@ globalThis.overviewMap = (() => {
   });
   wrfModel?.addEventListener('change', () => {
     wrfModelChosen = true;
+    gribRuns = [];
+    gribRunsKey = '';
+    runRequest = null;
+    renderGribRuns();
     wrfTimeChoice = '';
     wrfTimes = [];
     wrfTimelineKey = null;
     renderPoint();
     refreshWrf();
+  });
+  wrfControls?.addEventListener('toggle', () => {
+    if (wrfControls.open) refreshWrf();
+  });
+  for (const control of [wrfRun, wrfField]) {
+    control?.addEventListener('change', () => {
+      wrfTimeChoice = '';
+      refreshWrf();
+    });
+  }
+  gribImport?.addEventListener('click', () => gribFile.click());
+  gribFile?.addEventListener('change', async () => {
+    const file = gribFile.files[0];
+    if (!file) return;
+    const body = new FormData();
+    body.append('file', file);
+    gribImport.disabled = true;
+    try {
+      const response = await fetch('/api/upload-grib?viewer=true', {method: 'POST', body});
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || 'GRIB import failed.');
+      const {model_id: model, filename, catalog} = data;
+      gribUploads.set(model, filename);
+      gribCatalogs.set(model, catalog);
+      wrfModel.append(gribOption(model, filename));
+      wrfModel.value = model;
+      wrfModelChosen = true;
+      wrfToggle.checked = true;
+      gribSource = model;
+      const layer = catalog.layers[wrfField.value] ? wrfField.value : Object.keys(catalog.layers)[0];
+      renderGribFields(model, layer);
+      const now = Date.now();
+      const times = catalog.layers[layer];
+      wrfTimeChoice = utcTime(times.reduce((a, b) => Math.abs(Date.parse(a) - now) <= Math.abs(Date.parse(b) - now) ? a : b));
+      refreshWrf();
+    } catch (error) {
+      wrfStatus.textContent = error.message;
+    } finally {
+      gribImport.disabled = false;
+      gribFile.value = '';
+    }
   });
   wrfTime?.addEventListener('change', () => {
     wrfTimeChoice = wrfTime.value;
@@ -799,7 +1022,12 @@ globalThis.overviewMap = (() => {
       wrfTimeChoice = '';
       wrfTimes = [];
       wrfTimelineKey = null;
-      if (wrfModel) wrfModel.value = 'wrf_rio';
+      gribRuns = [];
+      gribRunsKey = '';
+      runRequest = null;
+      renderGribRuns();
+      if (wrfModel && !gribUploads.has(wrfModel.value)) wrfModel.value = 'wrf_rio';
+      if (wrfModel) wrfModelChosen = gribUploads.has(wrfModel.value);
       forecastMarker?.closePopup();
       const coords = pointCoordinates(location);
       if (coords && appTime.isRio(location)) map.setView(coords, 12, {animate: false});
@@ -857,9 +1085,16 @@ globalThis.overviewMap = (() => {
     renderPoint();
     renderObservations();
     renderWrfTimeChoices(true);
+    renderGribRuns();
     if (wrfDisplayed) showWrfStatus(wrfDisplayed.grid);
   });
-  return {sync, setLocation, renderForecast, renderCoastal, renderValidation, focusStation, setForecastHour, setForecastReference, setRadar, radarEchoState, renderCards, timeline};
+  return {
+    sync, setLocation, renderForecast, renderCoastal, renderValidation, focusStation, setForecastHour,
+    setForecastReference, setRadar, radarEchoState, renderCards, timeline,
+    currentGridLayer: (grid, target) => drawWrfGrid({...grid, u10: grid.u, v10: grid.v}, target),
+    currentGridBounds: wrfBounds,
+    currentScale: gribFields.current,
+  };
 })();
 
 globalThis.renderOverviewObservations = globalThis.overviewMap.renderCards;

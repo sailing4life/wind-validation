@@ -4,7 +4,7 @@ const {readFileSync} = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-function fixture({wrf = false} = {}) {
+function fixture({wrf = false, diagnostic = false} = {}) {
   const element = (tag = '') => ({
     tag, children: [], style: {}, events: {}, hidden: false, clientWidth: 600, clientHeight: 400,
     append(...children) {
@@ -46,6 +46,10 @@ function fixture({wrf = false} = {}) {
     }
     elements.overviewWrfToggle.checked = true;
     elements.overviewWrfModel.value = 'wrf_rio';
+  }
+  if (diagnostic) {
+    for (const id of ['Field', 'Run', 'RunLabel']) elements[`overviewWrf${id}`] = element(id);
+    elements.overviewWrfField.value = 'wind';
   }
   const panes = new Map(), requests = [], canvases = [], timelineEvents = [];
   const mapLayers = new Set();
@@ -96,7 +100,8 @@ function fixture({wrf = false} = {}) {
       onChange() {}, isRio: location => location?.lat < 0},
     CustomEvent: class { constructor(type, {detail}) { this.type = type; this.detail = detail; } },
     URLSearchParams, AbortController,
-    fetch: (url, {signal}) => new Promise(resolve => requests.push({
+    fetch: (url, {signal} = {}) => new Promise(resolve => requests.push({
+      path: new URL(url, 'https://wind-validation.invalid').pathname,
       params: new URL(url, 'https://wind-validation.invalid').searchParams, signal,
       resolve: (grid, status = 200) => resolve({status, ok: status === 200, json: async () => grid}),
     })),
@@ -135,6 +140,43 @@ test('the same map stays above forecast charts and moves to Analysis with its ow
   assert.ok(!f.sidebar.hidden);
   assert.ok(!f.mapLayers.has(f.observationGroup));
   assert.ok(f.mapLayers.has(f.stationLayer) && f.mapLayers.has(f.obsLayer));
+});
+
+test('choosing a GRIB field uses the selected run and replaces wind arrows with a scalar layer', async () => {
+  const f = fixture({wrf: true, diagnostic: true});
+  const run = 'a'.repeat(64);
+  const time = '2026-12-03T14:00:00Z';
+  const data = {
+    model_id: 'wrf_rio', run_id: run, run_time_utc: time,
+    first_valid_time_utc: time, last_valid_time_utc: time, valid_times_utc: [time],
+  };
+  const nextTurn = () => new Promise(resolve => setImmediate(resolve));
+  f.controller.sync();
+  f.controller.setLocation({lat: -22.92, lon: -43.16, name: 'SSL Rio'});
+  f.controller.setForecastHour(time);
+  f.controller.renderForecast({models: [{model_id: 'wrf_rio', native_grib_id: run, hours: [{time_utc: time}]}]});
+  f.elements.overviewWrfControls.open = true;
+  f.elements.overviewWrfControls.events.toggle();
+  f.requests.find(r => r.path === '/api/grib/map-runs').resolve([data]);
+  f.requests.find(r => r.path === '/api/grib/map-catalog').resolve({layers: {wind: [time], cloud: [time]}});
+  await nextTurn();
+  const choices = f.elements.overviewWrfField.children;
+  assert.equal(choices.find(item => item.value === 'rain').disabled, true);
+  assert.equal(choices.find(item => item.value === 'cloud').disabled, false);
+  f.elements.overviewWrfField.value = 'cloud';
+  f.elements.overviewWrfField.events.change();
+  const request = f.requests.at(-1);
+  assert.equal(request.path, '/api/grib/map-grid');
+  assert.equal(request.params.get('source'), `wrf_grib_${run}`);
+  assert.equal(request.params.get('layer'), 'cloud');
+  request.resolve({
+    layer: 'cloud', time_utc: time, run_time_utc: time, latitudes: [-23, -22.8], longitudes: [-43.3, -43.1],
+    values: [75, 63, null, 25],
+  });
+  await nextTurn();
+  const rendered = [...f.mapLayers].find(layer => layer.layers?.[0]?.url?.startsWith('data:image/'));
+  assert.equal(rendered.layers.length, 1);
+  assert.match(f.elements.overviewWrfStatus.textContent, /Pin 63\.0 %/);
 });
 
 test('station popups show coastal data and the selected forecast hour stays at the pin', () => {

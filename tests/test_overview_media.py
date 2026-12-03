@@ -25,13 +25,17 @@ def test_radar_metadata_uses_newest_valid_scan_and_provider_bounds(monkeypatch):
         ]})
 
     monkeypatch.setattr(overview_media, "_radar_checked", 0)
-    monkeypatch.setattr(overview_media, "_radar_frame", None)
+    monkeypatch.setattr(overview_media, "_radar_frames", {})
     monkeypatch.setattr(overview_media.httpx, "AsyncClient", lambda **_: original_client(transport=httpx.MockTransport(fake)))
     result = asyncio.run(overview_media.mendanha_latest(NOW))
     assert result["time_utc"] == "2026-11-29T14:05:03+00:00"
     assert result["bounds"] == [[-24.8, -46.5], [-20.8, -40.5]]
     assert result["image_url"].endswith(FRAME)
     assert not result["stale"]
+    history = asyncio.run(overview_media.mendanha_history(NOW))
+    assert [frame["time_utc"] for frame in history] == [
+        "2026-11-29T14:00:03+00:00", "2026-11-29T14:05:03+00:00",
+    ]
 
 
 def test_radar_images_use_only_verified_recent_provider_filenames(monkeypatch):

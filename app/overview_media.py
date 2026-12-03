@@ -26,7 +26,8 @@ _RADAR_LOCK = asyncio.Lock()
 _IMAGE_LOCK = asyncio.Lock()
 _RIO_SATELLITE_LOCK = asyncio.Lock()
 _radar_checked = 0.0
-_radar_frame: tuple[datetime, str] | None = None
+_radar_frames: dict[datetime, str] = {}
+_RADAR_WINDOW = timedelta(hours=2)
 _images: dict[str, tuple[float, bytes]] = {}
 
 
@@ -49,8 +50,8 @@ def _issued_frame(name: str) -> datetime | None:
         return None
 
 
-async def mendanha_latest(now: datetime | None = None) -> dict | None:
-    global _radar_checked, _radar_frame
+async def mendanha_history(now: datetime | None = None) -> list[dict]:
+    global _radar_checked, _radar_frames
     now = now or datetime.now(UTC)
     async with _RADAR_LOCK:
         if monotonic() >= _radar_checked:
@@ -60,29 +61,29 @@ async def mendanha_latest(now: datetime | None = None) -> dict | None:
                     response = await client.get(COR_URL + "api/frames/mendanha")
                     response.raise_for_status()
                     payload = response.json()
-                recent = []
                 names = payload.get("frames", [])
                 for name in names if isinstance(names, list) else []:
                     time = _issued_frame(name) if isinstance(name, str) else None
-                    if time and timedelta(0) <= now - time <= timedelta(hours=2):
-                        recent.append((time, name))
-                if recent:
-                    latest = max(recent)
-                    if not _radar_frame or latest[0] >= _radar_frame[0]:
-                        _radar_frame = latest
+                    if time and timedelta(0) <= now - time <= _RADAR_WINDOW:
+                        _radar_frames[time] = max(name, _radar_frames.get(time, ""))
             except (httpx.HTTPError, ValueError, AttributeError):
                 pass
-    if not _radar_frame or not timedelta(0) <= now - _radar_frame[0] <= timedelta(hours=2):
-        return None
-    time, name = _radar_frame
-    return {
+        _radar_frames = {time: name for time, name in sorted(_radar_frames.items())[-60:]
+                         if timedelta(0) <= now - time <= _RADAR_WINDOW}
+        frames = tuple(_radar_frames.items())
+    return [{
         "image_url": "/api/overview/radar/image/" + name,
         "time_utc": time.isoformat(),
         "bounds": MENDANHA_BOUNDS,
         "source": "COR Rio · Mendanha",
         "source_url": COR_URL,
         "stale": now - time > timedelta(minutes=20),
-    }
+    } for time, name in frames]
+
+
+async def mendanha_latest(now: datetime | None = None) -> dict | None:
+    frames = await mendanha_history(now)
+    return frames[-1] if frames else None
 
 
 async def _image_bytes(client: httpx.AsyncClient, url: str, signature: bytes,
@@ -119,7 +120,7 @@ async def _provider_image(url: str, signature: bytes, ttl: int) -> bytes | None:
 async def mendanha_image(filename: str, now: datetime | None = None) -> bytes | None:
     stamp = _issued_frame(filename)
     now = now or datetime.now(UTC)
-    if stamp is None or not timedelta(0) <= now - stamp <= timedelta(hours=2):
+    if stamp is None or not timedelta(0) <= now - stamp <= _RADAR_WINDOW:
         return None
     url = COR_URL + "api/frame/mendanha/" + filename + "?filter=rain"
     return await _provider_image(url, b"\x89PNG\r\n\x1a\n", 3600)

@@ -9,6 +9,7 @@ function setup(fetchRadar, fetchSatellite = async () => satelliteResponse()) {
   const images = [];
   const radarLayers = [];
   const satelliteRequests = [];
+  const documentHandlers = new Map();
   const revokedUrls = [];
   let urlIndex = 0;
   let timeChanged;
@@ -52,7 +53,7 @@ function setup(fetchRadar, fetchSatellite = async () => satelliteResponse()) {
         if (tag === 'img') images.push(element);
         return element;
       },
-      addEventListener() {},
+      addEventListener(type, handler) { documentHandlers.set(type, handler); },
     },
     setInterval() {},
     fetch: url => {
@@ -84,6 +85,7 @@ function setup(fetchRadar, fetchSatellite = async () => satelliteResponse()) {
     context, panel, byId, images, radarLayers, satelliteRequests, revokedUrls,
     switchZone: next => { zone = next; timeChanged(); },
     changeRadarView: next => { radarView = next; radarViewChanged(); },
+    selectMapTime: detail => documentHandlers.get('overview-map-time-selected')({detail}),
   };
 }
 
@@ -94,6 +96,23 @@ const satelliteResponse = (time = null) => ({
   blob: async () => ({}),
 });
 const nextTurn = () => new Promise(resolve => setImmediate(resolve));
+
+test('radar follows historical map times and hides across a gap in scans', async () => {
+  const old = {image_url: '/api/overview/radar/old.png', time_utc: '2026-11-29T13:40:00Z', stale: true};
+  const {context, byId, radarLayers, selectMapTime} = setup(async () => response({...file, frames: [old, file]}));
+  context.renderOverviewImagery({name: 'SSL Rio'});
+  const toggle = byId.overviewRadarToggle;
+  toggle.checked = true;
+  toggle.dispatch('change');
+  await nextTurn();
+  selectMapTime(old.time_utc);
+  await nextTurn();
+  assert.equal(radarLayers.at(-1), old);
+  selectMapTime('2026-11-29T13:00:00Z');
+  await nextTurn();
+  assert.equal(radarLayers.at(-1), null);
+  assert.match(byId.overviewRadarStatus.textContent, /No Mendanha scan/);
+});
 
 test('Rio loads the satellite independently and mounts the radar layer when enabled', async () => {
   const {context, panel, byId, images, radarLayers, satelliteRequests, changeRadarView} = setup(async () => response(file));

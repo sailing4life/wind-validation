@@ -24,6 +24,7 @@
     if (name === 'forecast' && typeof renderForecastWorkspace === 'function') renderForecastWorkspace();
     if (typeof updateSidebarAction === 'function') updateSidebarAction();
     if (name === 'briefing' && typeof renderBriefingTab === 'function') renderBriefingTab();
+    if (name === 'currents') globalThis.tidetechCurrents?.activate();
     if (name === 'validation' && typeof drawCharts === 'function') drawCharts();
     if (typeof resizeForecastCharts === 'function') resizeForecastCharts();
   }

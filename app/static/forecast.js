@@ -111,6 +111,7 @@ function bestSeriesLabel() {
 let overviewHour = null;
 let overviewHours = [];
 let overviewMapTimeline = {times: []};
+let overviewRadarTimes = [];
 let overviewPinModelId = '';
 const overviewHiddenModelIds = new Set();
 
@@ -173,9 +174,15 @@ function setOverviewHour(index, {syncMap = true, user = false} = {}) {
   document.getElementById('overviewPinWind').value = pin || 'No pin forecast at this map time';
   if (syncMap) {
     overviewHour = hour.time_utc;
+    publishOverviewMapTime(overviewHour);
     globalThis.overviewMap?.setForecastHour(overviewHour, user);
     if (typeof updateOverviewChartCursor === 'function') updateOverviewChartCursor(overviewHour);
   }
+}
+
+function publishOverviewMapTime(time) {
+  if (typeof CustomEvent !== 'function') return;
+  document.dispatchEvent(new CustomEvent('overview-map-time-selected', {detail: time}));
 }
 
 function overviewTimelineHours(series, nativeTimes) {
@@ -194,10 +201,11 @@ function overviewTimelineHours(series, nativeTimes) {
 function renderOverviewTimeline({syncMap = false} = {}) {
   const target = document.getElementById('overviewForecastHours');
   const modelTimes = overviewWindModels().flatMap(model => model.hours.map(hour => hour.time_utc));
-  overviewHours = overviewTimelineHours(overviewSeries(), [...overviewMapTimeline.times, ...modelTimes]);
+  overviewHours = overviewTimelineHours(overviewSeries(), [...overviewMapTimeline.times, ...overviewRadarTimes, ...modelTimes]);
   target.hidden = !overviewHours.length;
   if (!overviewHours.length) {
     overviewHour = null;
+    publishOverviewMapTime(null);
     if (syncMap) globalThis.overviewMap?.setForecastHour(null);
     return;
   }
@@ -215,7 +223,8 @@ function renderOverviewTimeline({syncMap = false} = {}) {
   const shown = overviewHours[selected]?.time_utc;
   const differs = mapTime && fcPlotTime(mapTime) !== fcPlotTime(shown);
   status.hidden = !differs;
-  status.textContent = differs ? `WRF frame ${fcLocalTime(mapTime)}` : '';
+  status.textContent = differs ? `GRIB frame ${fcLocalTime(mapTime)}` : '';
+  if (!syncMap) publishOverviewMapTime(shown);
   updateOverviewChartCursor(shown);
 }
 
@@ -249,6 +258,10 @@ document.addEventListener('overview-map-timeline-change', event => {
   const next = event.detail;
   if (overviewMapTimeline.source === 'explicit' && next.source === 'follow' && next.requestedTime) overviewHour = next.requestedTime;
   overviewMapTimeline = next;
+  renderOverviewTimeline();
+});
+document.addEventListener('overview-radar-times', event => {
+  overviewRadarTimes = event.detail;
   renderOverviewTimeline();
 });
 document.getElementById('overviewForecastTime').addEventListener('input', event => {

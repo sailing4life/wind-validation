@@ -215,7 +215,7 @@ test('map time uses the nearest native forecast time and commits only on selecti
     mastheadFactor: () => 1,
     overviewMap: {setForecastHour: (...args) => moves.push(args)},
   });
-  for (const name of ['closestOverviewHour', 'setOverviewHour', 'selectOverviewChartHour']) {
+  for (const name of ['closestOverviewHour', 'publishOverviewMapTime', 'setOverviewHour', 'selectOverviewChartHour']) {
     vm.runInContext(sourceFunction('forecast.js', name), ctx);
   }
   ctx.setOverviewHour(1, {syncMap: false});

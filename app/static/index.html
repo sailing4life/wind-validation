@@ -4,11 +4,12 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Wind Validation</title>
-  <link rel="stylesheet" href="/static/styles.css?v=51" />
+  <link rel="stylesheet" href="/static/styles.css?v=52" />
   <link rel="stylesheet" href="/static/overview_imagery.css?v=4" />
   <link rel="stylesheet" href="/static/overview_observations.css?v=2" />
   <link rel="stylesheet" href="/static/workspace.css?v=4" />
   <link rel="stylesheet" href="/static/briefing_workspace.css?v=3" />
+  <link rel="stylesheet" href="/static/tidetech_currents.css?v=1" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin=""/>
 </head>
 <body>
@@ -17,6 +18,7 @@
       <h1><svg aria-hidden="true" width="23" height="23" viewBox="0 0 24 24" fill="none"><path d="M3 8h12a2.5 2.5 0 1 0-2.5-2.5M3 12h16a2.5 2.5 0 1 1-2.5 2.5M3 16h8a2.5 2.5 0 1 1-2.5 2.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg> Wind Validation</h1>
       <nav class="main-tab-nav" aria-label="Workspace">
         <a class="tab active" data-tab="forecast" href="#forecast" aria-current="page"><span>Overview</span></a>
+        <a class="tab" data-tab="currents" href="#currents"><span>Currents</span></a>
         <a class="tab" data-tab="validation" href="#validation"><span>Analysis</span></a>
         <a class="tab" data-tab="briefing" href="#briefing"><span>Briefing</span></a>
       </nav>
@@ -270,7 +272,7 @@
           </section>
           <div class="overview-map-grid">
             <section class="overview-map-panel" aria-labelledby="overviewMapHeading">
-              <div class="fc-section-heading"><h2 id="overviewMapHeading">Wind map</h2><span>Click the map to choose a forecast point</span></div>
+              <div class="fc-section-heading"><h2 id="overviewMapHeading">Weather map</h2><span>Click the map to choose a forecast point</span></div>
               <div id="fcOverviewMapHost" class="overview-map-host"></div>
               <div class="map-time-toolbar" id="overviewForecastHours" hidden>
                 <label for="overviewForecastTime">Map time <output id="overviewMapTime"></output></label>
@@ -282,15 +284,22 @@
               <div class="map-footer">
                 <div id="overviewRadarControls" class="overview-radar-controls" hidden>
                   <label class="overview-radar-switch"><input id="overviewRadarToggle" type="checkbox" aria-describedby="overviewRadarStatus"> Radar on map</label>
+                  <label id="overviewRadarModeLabel" hidden>Radar time
+                    <select id="overviewRadarMode"><option value="map">Follow map time</option><option value="live">Latest scan</option></select>
+                  </label>
                   <p id="overviewRadarStatus" class="overview-radar-status" role="status" hidden></p>
                 </div>
                 <details id="overviewWrfControls" class="overview-wrf-controls" hidden>
-                  <summary>Map layers</summary>
+                  <summary>GRIB layers</summary>
                   <div class="overview-wrf-toolbar">
-                    <label class="overview-wrf-toggle"><input id="overviewWrfToggle" type="checkbox" checked> WRF wind</label>
+                    <label class="overview-wrf-toggle"><input id="overviewWrfToggle" type="checkbox" checked> Model layer</label>
                     <label>Grid <select id="overviewWrfModel"><option value="wrf_rio">1 km</option><option value="wrf_333m">333 m</option></select></label>
+                    <label id="overviewWrfRunLabel">Run <select id="overviewWrfRun"><option value="">Auto</option></select></label>
+                    <label>Field <select id="overviewWrfField"><option value="wind">Wind · 10 m</option></select></label>
                     <label>Time <select id="overviewWrfTime" disabled><option value="">Follow map time</option></select></label>
                     <button id="overviewWrfFit" type="button" class="btn-secondary" disabled>Fit grid</button>
+                    <button id="overviewGribImport" type="button" class="btn-secondary">Import GRIB</button>
+                    <input id="overviewGribFile" type="file" accept=".grib,.grb,.grib2,.grb2" hidden aria-label="Import GRIB file">
                   </div>
                 </details>
                 <div class="overview-map-key" aria-label="Map legend">
@@ -300,11 +309,11 @@
                 </div>
                 <p id="overviewWrfStatus" class="fc-status" role="status"></p>
                 <p id="overviewForecastSource" class="fc-status"></p>
-                <div id="overviewWrfLegend" class="overview-wrf-legend" aria-label="WRF wind speed in knots" hidden>
-                  <span>WRF · 10 m wind</span>
+                <div id="overviewWrfLegend" class="overview-wrf-legend" aria-label="GRIB field scale" hidden>
+                  <span id="overviewWrfLegendField">Wind · 10 m</span>
                   <div class="overview-wrf-scale">
-                    <div class="overview-wrf-ramp" aria-hidden="true"></div>
-                    <div class="overview-wrf-ticks" aria-hidden="true"><span>0</span><span>8</span><span>16</span><span>24</span><span>32+ kt</span></div>
+                    <div id="overviewWrfRamp" class="overview-wrf-ramp" aria-hidden="true"></div>
+                    <div id="overviewWrfTicks" class="overview-wrf-ticks"></div>
                   </div>
                 </div>
               </div>
@@ -513,6 +522,45 @@
       </div>
 
       <!-- Briefing tab ───────────────────────────────────────────────── -->
+      <div id="tab-currents" class="tab-panel">
+        <section class="fc-page tidecurrents" aria-labelledby="tideCurrentsHeading">
+          <div class="workspace-heading">
+            <div><h2 id="tideCurrentsHeading">Rio Currents</h2><p id="tideCurrentsSource">TideTech · Guanabara Bay</p></div>
+          </div>
+          <form id="tideCurrentsUnlock" class="tidecurrents-unlock" method="post" hidden>
+            <label for="tideCurrentsCode">Wind Validation access code</label>
+            <input id="tideCurrentsCode" type="password" maxlength="160" required autocomplete="off">
+            <button type="submit">Unlock currents</button>
+          </form>
+          <p id="tideCurrentsStatus" class="fc-status" role="status"></p>
+          <div id="tideCurrentsContent" class="tidecurrents-content" hidden>
+            <section class="tidecurrents-map" aria-label="Surface current map">
+              <div id="tideCurrentsMap"></div>
+              <div class="map-time-toolbar">
+                <label for="tideCurrentsTime">Map time <output id="tideCurrentsClock"></output></label>
+                <input id="tideCurrentsTime" type="range" min="0" max="0" value="0">
+                <button id="tideCurrentsNow" class="btn-secondary" type="button">Now</button>
+              </div>
+              <div class="tidecurrents-legend"><span>Surface current</span><div class="overview-wrf-scale">
+                <div id="tideCurrentsRamp" class="overview-wrf-ramp" aria-hidden="true"></div>
+                <div id="tideCurrentsTicks" class="overview-wrf-ticks"></div>
+              </div><span>Arrows point downstream</span></div>
+            </section>
+            <section class="tidecurrents-point" aria-labelledby="tideCurrentsPointTitle">
+              <h3 id="tideCurrentsPointTitle">Current at pin</h3>
+              <p id="tideCurrentsPoint"></p>
+              <p id="tideCurrentsTableStatus" class="fc-status" role="status"></p>
+              <div class="tidecurrents-table" tabindex="0" aria-label="12-hour current forecast at pin">
+                <table id="tideCurrentsTable">
+                  <thead><tr><th scope="col">Rio time</th><th scope="col">Speed (kt)</th><th scope="col">Set (°T)</th></tr></thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+            </section>
+          </div>
+        </section>
+      </div>
+
       <div id="tab-briefing" class="tab-panel">
         <div class="bf-page">
 
@@ -723,13 +771,14 @@
   <script src="https://cdn.plot.ly/plotly-2.35.0.min.js"></script>
   <script src="/static/timezone.js?v=4"></script>
   <script src="/static/rio.js?v=2"></script>
-  <script src="/static/overview_imagery.js?v=4"></script>
+  <script src="/static/overview_imagery.js?v=5"></script>
   <script src="/static/app.js?v=55"></script>
-  <script src="/static/overview_map.js?v=8"></script>
-  <script src="/static/forecast.js?v=62"></script>
+  <script src="/static/overview_map.js?v=10"></script>
+  <script src="/static/tidetech_currents.js?v=1"></script>
+  <script src="/static/forecast.js?v=63"></script>
   <script src="/static/weather.js?v=32"></script>
   <script src="/static/briefing.js?v=52"></script>
   <script src="/static/forecast_workspace.js?v=12"></script>
-  <script src="/static/navigation.js?v=3"></script>
+  <script src="/static/navigation.js?v=4"></script>
 </body>
 </html>

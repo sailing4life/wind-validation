@@ -63,24 +63,41 @@ def _longitude(value: float) -> float:
     return round((value + 180.0) % 360.0 - 180.0, 9)
 
 
-def _messages(path: Path):
+def _zero_padding(source: BinaryIO, end: int, next_offset: int) -> bool:
+    # Some GRIB1 producers pad each record to the next eight-byte boundary.
+    padding = (-end) % 8
+    if padding == 0 or next_offset != end + padding:
+        return False
+    cursor = source.tell()
+    source.seek(end)
+    zeros = source.read(padding) == bytes(padding)
+    source.seek(cursor)
+    return zeros
+
+
+def _messages(path: Path, fields: dict = _FIELDS, fallback=None, *, padded: bool = False):
     offset = 0
-    with path.open("rb") as source:
+    # Padding checks seek on the same descriptor ecCodes reads.
+    with path.open("rb", buffering=0 if padded else -1) as source:
         for _ in range(_MAX_MESSAGES + 1):
             message = eccodes.codes_grib_new_from_file(source)
             if message is None:
-                if offset != path.stat().st_size:
+                size = path.stat().st_size
+                if offset != size and not (padded and _zero_padding(source, offset, size)):
                     raise ValueError("The file contains incomplete or non-GRIB data.")
                 return
             try:
-                if eccodes.codes_get_message_offset(message) != offset:
+                start = eccodes.codes_get_message_offset(message)
+                if start != offset and not (padded and _zero_padding(source, offset, start)):
                     raise ValueError("The file contains non-GRIB data between messages.")
-                offset += eccodes.codes_get_message_size(message)
-                field = _FIELDS.get((
+                offset = start + eccodes.codes_get_message_size(message)
+                field = fields.get((
                     eccodes.codes_get_string(message, "shortName"),
                     eccodes.codes_get_string(message, "typeOfLevel"),
                     eccodes.codes_get_long(message, "level"),
                 ))
+                if field is None and fallback is not None:
+                    field = fallback(message)
                 if field is not None:
                     yield field, message
             finally:
