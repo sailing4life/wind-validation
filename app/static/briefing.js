@@ -1874,7 +1874,7 @@ td[style*="background"]{background-clip:padding-box}
       <div class="label">5 · TideTech current maps</div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
         ${currentMaps.map(frame => `<figure style="margin:0;break-inside:avoid">
-          <img src="data:image/jpeg;base64,${frame.jpeg_b64}" alt="TideTech surface current map">
+          <img src="data:image/png;base64,${frame.png_b64}" alt="TideTech surface current map">
           <figcaption class="water-context">${bfEscapeHtml(bfFmt(frame.time_utc) + ' · ' + appTime.label())}</figcaption>
         </figure>`).join('')}
       </div>

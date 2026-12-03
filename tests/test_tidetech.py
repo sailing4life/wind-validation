@@ -109,15 +109,16 @@ def test_briefing_maps_respect_access_time_window_and_cadence(monkeypatch):
     assert requests == []
 
     headers = {"X-TideTech-Viewer-Code": "briefing-viewer"}
-    for step, expected in ((30, times), (60, times[:1])):
-        response = client.get(url, headers=headers, params={**params, "step_minutes": step})
+    for step, expected, image_format in ((30, times, "png"), (60, times[:1], "jpeg")):
+        image_params = {"image_format": "png"} if image_format == "png" else {}
+        response = client.get(url, headers=headers, params={**params, "step_minutes": step, **image_params})
         assert response.status_code == 200, response.text
         assert response.headers["cache-control"] == "private, no-store"
         assert [datetime.fromisoformat(frame["time_utc"]) for frame in response.json()] == list(expected)
         for frame in response.json():
-            with Image.open(BytesIO(b64decode(frame["jpeg_b64"]))) as image:
-                assert image.format == "JPEG"
-                assert image.width == 840
+            with Image.open(BytesIO(b64decode(frame[f"{image_format}_b64"]))) as image:
+                assert image.format == image_format.upper()
+                assert image.width == 1680
     assert requests == ["1,2", "1"]
 
 
@@ -130,7 +131,7 @@ def test_briefing_map_frames_focus_on_the_selected_race_point(monkeypatch):
 
     def background(west, south, east, north, size):
         bounds.append((west, south, east, north))
-        return Image.new("RGB", size)
+        return Image.new("RGB", size), Image.new("L", size, 255)
 
     monkeypatch.setattr(tidetech_maps, "_background", background)
     for point in ((-22.925, -43.16), (-22.940, -43.19)):
@@ -138,3 +139,21 @@ def test_briefing_map_frames_focus_on_the_selected_race_point(monkeypatch):
         lat, lon = point
         assert bounds[-1] == pytest.approx((lon - 0.030, lat - 0.023, lon + 0.030, lat + 0.023),
                                           rel=0, abs=0.00101)
+
+
+def test_briefing_current_colours_follow_the_high_resolution_coastline(monkeypatch):
+    base_colour = (235, 230, 220)
+
+    def background(west, south, east, north, size):
+        land_mask = Image.new("L", size)
+        land_mask.paste(255, (size[0] // 2, 0, *size))
+        return Image.new("RGB", size, base_colour), land_mask
+
+    monkeypatch.setattr(tidetech_maps, "_background", background)
+    frame = {"latitudes": [-22.93, -22.92], "longitudes": [-43.16, -43.15],
+             "time_utc": "2026-12-03T10:00:00Z", "u": [0.0] * 4, "v": [0.0] * 4}
+    [rendered] = tidetech_maps.render_current_maps([frame], (-22.925, -43.155), "png")
+    with Image.open(BytesIO(b64decode(rendered["png_b64"]))) as image:
+        rgb = image.convert("RGB")
+        assert rgb.getpixel((rgb.width // 4, 100)) == base_colour
+        assert rgb.getpixel((rgb.width * 3 // 4, 100)) != base_colour

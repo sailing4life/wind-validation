@@ -54,7 +54,7 @@ globalThis.briefingTideTech = (() => {
       figure.className = 'bf-windmap-fig';
       const img = document.createElement('img');
       img.alt = 'TideTech current map';
-      img.src = 'data:image/jpeg;base64,' + frame.jpeg_b64;
+      img.src = 'data:image/png;base64,' + frame.png_b64;
       img.loading = 'lazy';
       const caption = document.createElement('figcaption');
       caption.textContent = bfFmt(frame.time_utc) + ' · ' + appTime.label();
@@ -67,14 +67,14 @@ globalThis.briefingTideTech = (() => {
 
   async function fetchMaps(params, step, signal) {
     const start = Date.parse(params.start_utc), end = Date.parse(params.end_utc);
-    const batchSize = 6 * 3600000;
+    const batchSize = 3 * 3600000;
     const frames = new Map();
     for (let cursor = start; cursor <= end; cursor += batchSize) {
       const batchEnd = Math.min(end, cursor + batchSize);
       try {
         const batch = await client.request('briefing-maps', {
           ...params, start_utc: new Date(cursor).toISOString(),
-          end_utc: new Date(batchEnd).toISOString(), step_minutes: step,
+          end_utc: new Date(batchEnd).toISOString(), step_minutes: step, image_format: 'png',
         }, signal);
         for (const frame of batch) frames.set(frame.time_utc, frame);
       } catch (error) {

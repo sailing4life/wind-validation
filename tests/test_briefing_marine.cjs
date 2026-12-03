@@ -58,6 +58,34 @@ function setup() {
   return {context, elements, plots};
 }
 
+test('full and crew exports embed the original TideTech briefing PNG', async () => {
+  const {context, elements} = setup();
+  elements.bfPrintBtn = {textContent: 'Print'};
+  elements.bfPrintCrewBtn = {textContent: 'Print crew'};
+  context.bfChartAsImg = async () => '';
+  context.bfEnsureEnsembleRendered = async () => false;
+  context.bfConfidenceAuto = () => null;
+  context.bfFetchAndRenderCurrent = async () => {};
+  context.bfGetCurrentData = async () => null;
+  const time = '2026-12-02T13:00:00Z';
+  const png = 'iVBORw0KGgo=';
+  context.briefingTideTech = {
+    selected: () => true,
+    mapsForBriefing: async () => [{time_utc: time, png_b64: png}],
+  };
+  let html;
+  context.window = {
+    location: {origin: 'https://wind-validation.invalid'},
+    open: () => ({document: {open() {}, write(content) { html = content; }, close() {}}}),
+  };
+  for (const crew of [false, true]) {
+    html = '';
+    await context.bfExportPrint(crew);
+    assert.ok(html.includes('5 · TideTech current maps'));
+    assert.ok(html.includes(`<img src="data:image/png;base64,${png}" alt="TideTech surface current map">`));
+  }
+});
+
 test('Rio tide table keeps source heights and nearby events across the selected local window', () => {
   const {context, elements} = setup();
   const event = (hour, type, height_m) => ({time_utc: hour + 'Z', type, height_m});

@@ -252,6 +252,19 @@ current maps for the selected briefing window to the page and PDF. The
 Expedition key stays on the server. Currents uses Rio local time and the
 briefing maps follow the briefing time zone.
 
+The 1,680-pixel briefing maps use a separate georeferenced relief image
+with a 10 m coastline from ESA WorldCover, shaded with the Copernicus DEM.
+The renderer clips current shading to the coastline before exporting PNG.
+
+© ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021)
+processed by ESA WorldCover consortium. [ESA WorldCover 2021 v200 by Zanaga et al.](https://doi.org/10.5281/zenodo.7254221)
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+
+Produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and
+© Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS
+by the European Union and ESA, all rights reserved.
+[Copernicus DEM GLO-30](https://doi.org/10.5270/ESA-c5d3d65)
+
 In Briefing for Rio, **Report options → Upload WRF GRIB** archives the original
 WRF GRIB2 on the service volume. The file must contain earth-relative 10 m
 wind on a regular latitude/longitude grid. The upload detects the 333 m grid

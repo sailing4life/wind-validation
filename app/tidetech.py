@@ -9,7 +9,7 @@ from hmac import compare_digest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import time
-from typing import Annotated
+from typing import Annotated, Literal
 
 import eccodes
 import httpx
@@ -208,19 +208,21 @@ def series(
 @lru_cache(maxsize=3)
 def _briefing_maps(
     key: str, revision: str, indexes: tuple[int, ...], times: tuple[datetime, ...], lat: float, lon: float,
+    image_format: str,
 ) -> list[dict]:
     from .tidetech_maps import render_current_maps
 
     west, south, east, north = _BOUNDS
     point = (lat, lon) if south <= lat <= north and west <= lon <= east else _RACE_POINT
     frames = _read_frames(_data(key, indexes, _BOUNDS), times, _RACE_POINT)
-    return render_current_maps([frame for frame in frames if frame], point)
+    return render_current_maps([frame for frame in frames if frame], point, image_format)
 
 
 @router.get("/briefing-maps")
 def briefing_maps(
     response: Response, key: _Key, start_utc: datetime, end_utc: datetime,
     lat: float, lon: float, step_minutes: int = 60,
+    image_format: Literal["jpeg", "png"] = "jpeg",
 ) -> list[dict]:
     start, end = _instant(start_utc), _instant(end_utc)
     if step_minutes not in {30, 60} or not timedelta(0) <= end - start <= timedelta(hours=24):
@@ -228,4 +230,4 @@ def briefing_maps(
     updated, catalog_times = _catalog(key, int(time() // 300))
     indexes, times = _time_selection(catalog_times, start, end, step_minutes)
     response.headers["Cache-Control"] = "private, no-store"
-    return _briefing_maps(key, updated, indexes, times, round(lat, 4), round(lon, 4))
+    return _briefing_maps(key, updated, indexes, times, round(lat, 4), round(lon, 4), image_format)
