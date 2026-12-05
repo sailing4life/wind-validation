@@ -1947,6 +1947,7 @@ document.getElementById('bfWindmapBtn')?.addEventListener('click', async () => {
 
   try {
     const url = `/api/windmap-gif?lat=${pos.lat}&lon=${pos.lon}&hours=${hours}&model=${encodeURIComponent(gifModel)}`
+      + `&time_zone=${encodeURIComponent(appTime.locationZone())}`
       + (gifStartIso ? `&start_iso=${encodeURIComponent(gifStartIso)}` : '')
       + (gifEndIso   ? `&end_iso=${encodeURIComponent(gifEndIso)}`     : '');
     const resp = await fetch(url);

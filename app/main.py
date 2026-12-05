@@ -469,6 +469,7 @@ async def windmap_gif(
     model:     str   = Query("harmonie_nl"),
     start_iso: str   = Query(""),
     end_iso:   str   = Query(""),
+    time_zone: str   = Query("", max_length=100),
 ) -> Response:
     """Generate an animated wind-map GIF from native GRIB data, optionally range-filtered."""
     try:
@@ -485,6 +486,7 @@ async def windmap_gif(
         async with _windmap_sem:
             gif_bytes: bytes = await asyncio.to_thread(
                 generate_wind_gif, lat, lon, hours, endpoint_url, model_param, start_iso, end_iso,
+                time_zone=time_zone,
             )
     except ValueError as exc:
         return Response(content=str(exc), status_code=400, media_type="text/plain")

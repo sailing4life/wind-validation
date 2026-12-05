@@ -49,3 +49,26 @@ def test_wrf_map_step_is_elapsed_clock_hours_after_filtering(monkeypatch):
 
     full = windmap.generate_wind_frames(-22.95, -43.15, 3, step_hours=3)
     assert [frame["time_utc"] for frame in full] == ["2026-11-29T06:00:00Z", "2026-11-29T09:00:00Z"]
+
+
+def test_gif_labels_use_venue_clock_without_shifting_valid_times(monkeypatch):
+    valid_times = ["2026-12-05T01:30:00Z", "2026-12-05T02:00:00Z", "2026-12-05T03:00:00Z"]
+    wind = np.broadcast_to(np.arange(3)[:, None, None], (3, 2, 2))
+    grid = ([-22.9, -23.0], [-43.2, -43.1], wind, wind * 0, ["UTC"] * 3, valid_times)
+    captured = []
+
+    def render(_lats, _lons, u, _v, _basemap, _extent, _lat, _lon, label, **_options):
+        captured.append((u[0, 0], label))
+        return Image.new("RGB", (4, 4), color=(int(u[0, 0]) * 120, 0, 0))
+
+    monkeypatch.setattr(windmap, "_wind_map_inputs", lambda *_: (grid, None, None))
+    monkeypatch.setattr(windmap, "_render_frame", render)
+    gif = windmap.generate_wind_gif(
+        -22.95, -43.15, 3, start_iso="2026-12-04T23:00:00-03:00",
+    )
+    assert gif.startswith(b"GIF")
+    assert captured == [(1, "04 Dec  23:00 Rio (UTC-03:00)"), (2, "05 Dec  00:00 Rio (UTC-03:00)")]
+
+    captured.clear()
+    windmap.generate_wind_gif(52.0, 5.0, 3, time_zone="Europe/Amsterdam")
+    assert captured[0] == (0, "05 Dec  02:30 CET (UTC+01:00)")

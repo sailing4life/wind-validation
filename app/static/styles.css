@@ -1362,11 +1362,16 @@ td.model-cell { font-family: monospace; font-size: 11px; }
   overflow-y: auto;
 }
 
-/* Bottom row: ensemble TWS + TWD */
+/* Keep the compact print and ICON-EPS layouts; give the model charts full width on screen. */
 .bf-ensemble-row {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 12px;
+}
+
+@media screen {
+  #bfEnsembleRow { grid-template-columns: minmax(0, 1fr); }
+  #bfEnsembleRow > .bf-section { min-width: 0; }
 }
 
 /* ── Mobile ────────────────────────────────────────────────────────────── */

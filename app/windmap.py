@@ -37,6 +37,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from threading import Lock
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 import matplotlib
@@ -45,6 +46,8 @@ import matplotlib.pyplot as plt
 import matplotlib.colors as mcolors
 import numpy as np
 from PIL import Image, ImageEnhance
+
+from .geo import is_rio_bay
 
 logger = logging.getLogger("wind_validation.windmap")
 
@@ -1322,6 +1325,17 @@ def _parse_frame_time(value: str) -> datetime:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
+def _gif_frame_label(time_utc: str, fallback: str, zone: ZoneInfo) -> str:
+    if not time_utc:
+        return fallback
+    local = _parse_frame_time(time_utc).astimezone(zone)
+    if zone.key == "UTC":
+        return local.strftime("%d %b  %H:%M UTC")
+    offset = local.strftime("%z")
+    name = "Rio" if zone.key == "America/Sao_Paulo" else local.tzname()
+    return f"{local:%d %b  %H:%M} {name} (UTC{offset[:3]}:{offset[3:]})"
+
+
 def _step_frame_indices(times_utc: list[str], step_hours: int):
     if not any(times_utc):
         yield from range(0, len(times_utc), step_hours)
@@ -1400,8 +1414,14 @@ def generate_wind_gif(
     model_param:  str = "",      # maps to meteofetch model name (see below)
     start_iso:    str = "",      # ISO8601 UTC — only include frames >= this time
     end_iso:      str = "",      # ISO8601 UTC — only include frames <= this time
+    time_zone:    str = "",      # IANA zone for labels only; frame selection stays UTC
 ) -> bytes:
     """Generate an animated wind barb GIF from the requested native GRIB source."""
+    try:
+        zone = ZoneInfo(time_zone or ("America/Sao_Paulo" if is_rio_bay(lat, lon) else "UTC"))
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise ValueError("Unknown wind-map time zone") from exc
+
     (lats, lons, u_arr, v_arr, labels, times_utc), basemap, extent = _wind_map_inputs(lat, lon, model_param, hours)
 
     times_utc, labels, u_arr, v_arr = _filter_by_range(
@@ -1420,7 +1440,7 @@ def generate_wind_gif(
             lats, lons,
             u_arr[t_idx], v_arr[t_idx],
             basemap, extent,
-            lat, lon, label,
+            lat, lon, _gif_frame_label(times_utc[t_idx], label, zone),
             barb_stride=barb_stride,
         ))
     del u_arr, v_arr, basemap
